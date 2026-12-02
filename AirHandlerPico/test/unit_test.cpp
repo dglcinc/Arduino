@@ -87,6 +87,34 @@ int main(int argc, char **argv) {
     assert(o.romSup[0] == 0x28 && o.romSup[7] == 0xAB && o.romRet[0] == 0);
     assert(o.offAret == -0.25f && o.calibrated() && o.hasWifi() && o.hasAdmin());
     assert(!strcmp(o.mqttHost, "broker.local") && !strcmp(o.mqttUser, "ha user") && !strcmp(o.mqttPass, "p&ss=%") && o.mqttPort == 1884 && o.mqttWrites && o.ledPct == 35);
+    { // extra probes: the page's list, its refusals, and the round trip through the file
+      ExtraProbe x[MAX_EXTRAS];
+      const char *why = "";
+      assert(parseExtras("28aabbccdd000003:ceil:0.5;28aabbccdd000004:dx_suc:-1.25", x, &why));
+      assert(x[0].used() && !strcmp(x[0].key, "ceil") && x[0].off == 0.5f && x[0].rom[0] == 0x28 && x[0].rom[7] == 0x03);
+      assert(!strcmp(x[1].key, "dx_suc") && x[1].off == -1.25f && !x[2].used());
+      ExtraProbe keep[MAX_EXTRAS];
+      keep[0] = x[0];
+      const char *bad[] = {"28aabbccdd000003:Ceil:0", "28aabbccdd000003:1st:0", "28aabbccdd000003:toolongname:0", "28aabbccdd000003::0",
+                           "28aabbccdd0003:ceil:0", "28aabbccdd000003:ceil", "28aabbccdd000003:ceil:21", "28aabbccdd000003:ceil:x",
+                           "28aabbccdd000003:a:0;28aabbccdd000003:b:0", "28aabbccdd000003:a:0;28aabbccdd000004:a:0",
+                           "2800000000000001:a:0;2800000000000002:b:0;2800000000000003:c:0;2800000000000004:d:0;2800000000000005:e:0;2800000000000006:f:0;2800000000000007:g:0"};
+      for (const char *b : bad) assert(!parseExtras(b, keep, &why) && why[0] && !strcmp(keep[0].key, "ceil"));
+      assert(parseExtras("", keep, &why) && !keep[0].used());      // empty clears the list
+      assert(validExtraKey("a") && validExtraKey("dx_liq_2") && !validExtraKey("") && !validExtraKey("_a") && !validExtraKey("a-b"));
+      UnitConfig e;
+      e.extras[0] = x[0];
+      e.extras[3] = x[1];                                          // slots need not be contiguous in the file
+      char eb[1800];
+      assert(saveConfig(e, eb, sizeof(eb)) < sizeof(eb));
+      assert(strstr(eb, "x0=28aabbccdd000003:ceil:0.500\n") && strstr(eb, "x3=28aabbccdd000004:dx_suc:-1.250\n"));
+      UnitConfig eo;
+      assert(loadConfig(eb, eo) && !strcmp(eo.extras[0].key, "ceil") && eo.extras[3].off == -1.25f && !eo.extras[1].used());
+      char badExtra[] = "v=1\nx0=28aabbccdd000003:Ceil:0\n";
+      assert(!loadConfig(badExtra, eo));
+      char small[40];                                             // a buffer too small reports the length it needed
+      assert(saveConfig(e, small, sizeof(small)) >= sizeof(small));
+    }
     char oldFile[] = "v=1\nssid=4142\n";            // a file saved before MQTT existed
     UnitConfig older;
     assert(loadConfig(oldFile, older) && !strcmp(older.ssid, "AB") && !older.mqttHost[0] && older.mqttPort == 1883 && !older.mqttWrites);
@@ -102,7 +130,7 @@ int main(int argc, char **argv) {
     assert(!loadConfig(noVersion, untouched));
     char badHex[] = "v=1\nssid=zz\n";
     assert(!loadConfig(badHex, untouched));
-    char maxed[1500];
+    char maxed[1800];
     UnitConfig m;
     memset(m.ssid, 'a', 32);
     memset(m.pass, 'b', 63);
@@ -114,6 +142,7 @@ int main(int argc, char **argv) {
     memset(m.hash, '1', HASH_HEX);
     memset(m.prev, '2', HASH_HEX);
     m.solo = true;
+    for (int i = 0; i < MAX_EXTRAS; i++) { strcpy(m.extras[i].key, "abcdefgh"); m.extras[i].off = -19.999f; m.extras[i].rom[0] = 0x28; m.extras[i].rom[7] = i; }
     assert(saveConfig(m, maxed, sizeof(maxed)) < sizeof(maxed));
     UnitConfig back;
     assert(loadConfig(maxed, back) && !strcmp(back.prev, m.prev) && back.solo);

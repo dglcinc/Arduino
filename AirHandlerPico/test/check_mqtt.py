@@ -53,7 +53,13 @@ ok(wait_line("ready 1"), "the broker accepts the CONNECT")
 ok(wait_line("published"), "every message goes out")
 time.sleep(1)
 cfgs = {t: v for t, v in seen.items() if t.startswith("homeassistant/") and t.endswith("/config")}
-ok(len(cfgs) == 19, "19 discovery messages (%d)" % len(cfgs))
+gone = cfgs.pop("homeassistant/sensor/airmaster_4f2a/t_attic/config", ["missing"])
+ok(gone[-1] == "" and "homeassistant/sensor/airmaster_4f2a/t_attic/config" not in retained or retained.get("homeassistant/sensor/airmaster_4f2a/t_attic/config") == "",
+   "an unnamed probe's entity is removed with an empty retained payload")
+ok(len(cfgs) == 20, "20 discovery messages (%d)" % len(cfgs))
+extra = json.loads(cfgs["homeassistant/sensor/airmaster_4f2a/t_ceil/config"][-1])
+ok(extra["unique_id"] == "airmaster_4f2a_t_ceil" and "value_json.t_ceil" in extra["value_template"] and extra["device_class"] == "temperature",
+   "a named extra probe is a temperature sensor read from t_<name>")
 bad = []
 for t, v in cfgs.items():
     d = json.loads(v[-1])

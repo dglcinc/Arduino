@@ -63,6 +63,18 @@ With more than one AirMaster on the network, each one's page shows a tile for ev
 **Behind a reverse proxy.** The page asks only for relative addresses, so a proxy can serve each unit under a path named for its host, such as `/airmaster/master-bedroom/` and `/airmaster/great-room/`, with the trailing slash. Served that way the tiles link to the sibling paths, so the units must share one parent path and each path must end in the unit's host name. The proxy should send the unit only its own `s` cookie, rewrite that cookie's path to the unit's path, keep every request line under 400 characters, and put its own login in front, because the Settings tab changes the air handler. An nginx example is in pivac's `CLAUDE.md` under Remote Access.
 
 `http://airmaster.local/` always reaches one of them: the unit with the earliest serial takes that name, and if it goes off the network the next one takes it within a few minutes. Each unit also keeps its own name, such as `http://master-bedroom.local/`, while it does not hold `airmaster.local`.
+## Extra 1-wire probes
+
+The 1-wire connector takes up to eight DS18B20s in parallel on V, D and G. Two are the coil's water supply and return, chosen by ROM on the Unit tab under Sensors. The owner can name up to six more there: a ceiling probe, a refrigerant line. A name is 1 to 8 of a-z, 0-9 and `_`, starting with a letter, and each named probe has its own offset in °F.
+
+A named probe reads on the Status tab under Other temperatures, on the unit's data line as `t_<name>` (`"t_ceil":78.40`), and in Home Assistant as a temperature sensor. It is left off the line when it does not read, like the other four. Clearing the name stops the reading and removes the Home Assistant entity.
+
+Find probes searches the bus for a probe plugged in since power-up. The unit also searches every 30 s while a water probe or a named probe is missing, and the others keep their readings through the search.
+
+Choose and save the water pair before naming an extra probe. A unit with no pair saved takes the first two probes in ROM order as supply and return, which holds only while there are two. With three or more and no pair saved, the water temperatures read nothing and the Unit tab says so.
+
+One probe that leaks to its pipe or shorts the data line takes every probe on the connector down, the water pair included. Splice extras so that one can be lifted off alone.
+
 ## Home Assistant
 
 On the Unit page, under Home Assistant (MQTT), give the broker's address, and a user name and password if it needs them. Each unit then appears in Home Assistant as a device, with its four temperatures, airflow, blower speed, WiFi signal and six thermostat calls.
