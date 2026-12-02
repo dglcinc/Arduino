@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <math.h>
 
 namespace unit {
 
@@ -306,6 +307,66 @@ inline unsigned ledLevel(unsigned pct) {
   return pct * pct;
 }
 
+// --- extra 1-wire probes --------------------------------------------------------------------------
+// Beyond the coil's water pair the owner can name up to six more DS18B20s on the same connector: a ceiling probe, a
+// refrigerant line. Each has a ROM, a key and an offset, and reads on the unit's line as t_<key>.
+
+const int    MAX_EXTRAS = 6;
+const size_t EXTRA_KEY_MAX = 8;
+
+struct ExtraProbe {
+  uint8_t rom[8] = {0};
+  char    key[EXTRA_KEY_MAX + 1] = "";        // empty: the slot is free
+  float   off = 0;                            // degrees F, added to the reading
+  bool used() const { return key[0] != 0; }
+};
+
+// A key is 1 to 8 of a-z, 0-9 and _, starting with a letter, so t_<key> is a plain name in JSON, MQTT and Home Assistant.
+inline bool validExtraKey(const char *k) {
+  size_t n = strlen(k);
+  if (n < 1 || n > EXTRA_KEY_MAX || k[0] < 'a' || k[0] > 'z') return false;
+  for (size_t i = 0; i < n; i++) {
+    char c = k[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+  }
+  return true;
+}
+
+// The whole list as the page sends it: rom:key:offset;rom:key:offset. Empty clears it. On failure out is untouched and
+// err says why in the owner's terms.
+inline bool parseExtras(const char *s, ExtraProbe out[MAX_EXTRAS], const char **err) {
+  ExtraProbe list[MAX_EXTRAS];
+  int n = 0;
+  while (*s) {
+    if (n >= MAX_EXTRAS) { *err = "No more than six extra probes."; return false; }
+    const char *end = strchr(s, ';');
+    size_t len = end ? (size_t)(end - s) : strlen(s);
+    char item[48];
+    if (len >= sizeof(item)) { *err = "An extra probe is not in the form the page sends."; return false; }
+    memcpy(item, s, len);
+    item[len] = 0;
+    char *k = strchr(item, ':'), *o = k ? strchr(k + 1, ':') : nullptr;
+    if (!k || !o) { *err = "An extra probe is not in the form the page sends."; return false; }
+    *k++ = 0;
+    *o++ = 0;
+    ExtraProbe &e = list[n];
+    if (strlen(item) != 16 || fromHex(item, e.rom, 8) != 8) { *err = "An extra probe is not in the form the page sends."; return false; }
+    if (!validExtraKey(k)) { *err = "A probe name is 1 to 8 of a-z, 0-9 and _, starting with a letter."; return false; }
+    strcpy(e.key, k);
+    char *tail;
+    e.off = strtof(o, &tail);
+    if (tail == o || *tail || !isfinite(e.off) || fabsf(e.off) > 20) { *err = "Offsets are degrees F, within 20."; return false; }
+    for (int i = 0; i < n; i++) {
+      if (!memcmp(list[i].rom, e.rom, 8)) { *err = "One probe has two names."; return false; }
+      if (!strcmp(list[i].key, e.key)) { *err = "Two probes have the same name."; return false; }
+    }
+    n++;
+    s += len + (end ? 1 : 0);
+  }
+  for (int i = 0; i < MAX_EXTRAS; i++) out[i] = i < n ? list[i] : ExtraProbe();
+  return true;
+}
+
 // --- the saved configuration ----------------------------------------------------------------------
 
 struct UnitConfig {
@@ -318,6 +379,7 @@ struct UnitConfig {
   bool  solo = false;                         // recovery cleared the password: take none from another unit
   uint8_t romSup[8] = {0}, romRet[8] = {0};   // zero: the first two probes in search order
   float offWsup = 0, offWret = 0, offAsup = 0, offAret = 0;   // degrees F, added to the reading
+  ExtraProbe extras[MAX_EXTRAS];
   char  mqttHost[64] = "";                    // empty: MQTT off
   char  mqttUser[33] = "";
   char  mqttPass[64] = "";
@@ -341,9 +403,16 @@ inline size_t saveConfig(const UnitConfig &c, char *b, size_t len) {
   toHex((const uint8_t *)c.name, strlen(c.name), name);
   toHex(c.romSup, 8, ra);
   toHex(c.romRet, 8, rb);
-  return snprintf(b, len, "v=1\nssid=%s\npass=%s\nname=%s\nsalt=%s\nhash=%s\nromsup=%s\nromret=%s\noffwsup=%.3f\noffwret=%.3f\noffasup=%.3f\noffaret=%.3f\nmh=%s\nmu=%s\nmp=%s\nmport=%u\nmw=%d\nled=%u\nprev=%s\nsolo=%d\n",
+  size_t n = snprintf(b, len, "v=1\nssid=%s\npass=%s\nname=%s\nsalt=%s\nhash=%s\nromsup=%s\nromret=%s\noffwsup=%.3f\noffwret=%.3f\noffasup=%.3f\noffaret=%.3f\nmh=%s\nmu=%s\nmp=%s\nmport=%u\nmw=%d\nled=%u\nprev=%s\nsolo=%d\n",
                   ssid, pass, name, c.salt, c.hash, ra, rb, c.offWsup, c.offWret, c.offAsup, c.offAret, mh, mu, mp, c.mqttPort, c.mqttWrites ? 1 : 0,
                   (unsigned)c.ledPct, c.prev, c.solo ? 1 : 0);
+  for (int i = 0; i < MAX_EXTRAS; i++) {
+    if (!c.extras[i].used()) continue;
+    char rom[17];
+    toHex(c.extras[i].rom, 8, rom);
+    n += snprintf(n < len ? b + n : nullptr, n < len ? len - n : 0, "x%d=%s:%s:%.3f\n", i, rom, c.extras[i].key, c.extras[i].off);
+  }
+  return n;
 }
 
 inline bool hexField(const char *v, char *out, size_t outLen) {
@@ -387,6 +456,12 @@ inline bool loadConfig(char *text, UnitConfig &out) {
     else if (!strcmp(k, "mw")) c.mqttWrites = v[0] == '1';
     else if (!strcmp(k, "prev")) { ok = strlen(v) <= HASH_HEX; if (ok) strcpy(c.prev, v); }
     else if (!strcmp(k, "solo")) c.solo = v[0] == '1';
+    else if (k[0] == 'x' && k[1] >= '0' && k[1] < '0' + MAX_EXTRAS && !k[2]) {
+      ExtraProbe one[MAX_EXTRAS];
+      const char *why;
+      ok = parseExtras(v, one, &why) && one[0].used() && !one[1].used();
+      if (ok) c.extras[k[1] - '0'] = one[0];
+    }
     else if (!strcmp(k, "led")) { unsigned long p = strtoul(v, nullptr, 10); c.ledPct = (uint8_t)(p > 100 ? 100 : p); }
     if (!ok) return false;
   }

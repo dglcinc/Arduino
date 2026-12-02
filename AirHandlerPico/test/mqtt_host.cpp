@@ -54,12 +54,17 @@ int main(int c, char **v) {
   m.subscribe("airmaster/4f2a/set/#", ms());
   m.subscribe("homeassistant/status", ms());
   static char topic[100], body[900];
-  for (size_t i = 0; mqttha::discovery(i, U, writes, 200, 750, topic, sizeof(topic), body, sizeof(body)); i++) {
+  unit::ExtraProbe extras[unit::MAX_EXTRAS];         // one named probe, in a slot past the first
+  strcpy(extras[2].key, "ceil");
+  mqttha::extraGone(U, "attic", topic, sizeof(topic), body);         // a probe the owner unnamed: an empty retained payload removes it
+  m.publish("homeassistant/sensor/airmaster_4f2a/t_attic/config", "{\"stale\":1}", true, ms());
+  m.publish(topic, body, true, ms());
+  for (size_t i = 0; mqttha::discovery(i, U, writes, 200, 750, topic, sizeof(topic), body, sizeof(body), extras); i++) {
     if (strlen(body) >= sizeof(body) - 1) { puts("TRUNCATED"); return 3; }
     m.publish(topic, body, true, ms());
   }
   // a long state message, as long as the firmware's line gets
-  m.publish("airmaster/4f2a/state", "{\"wsup\":49.81,\"wret\":55.37,\"aret\":76.12,\"asup\":58.40,\"g\":1,\"y1\":1,\"y2\":0,\"cfm\":300,\"rpm\":1045,\"cfm_y1\":300,\"cal\":1,\"rssi\":-61}", false, ms());
+  m.publish("airmaster/4f2a/state", "{\"wsup\":49.81,\"wret\":55.37,\"aret\":76.12,\"asup\":58.40,\"t_ceil\":78.90,\"g\":1,\"y1\":1,\"y2\":0,\"cfm\":300,\"rpm\":1045,\"cfm_y1\":300,\"cal\":1,\"rssi\":-61}", false, ms());
   puts("published");
   fflush(stdout);
   t0 = ms();
