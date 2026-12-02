@@ -125,12 +125,14 @@ async function renderStatus(){
   const chipEls={};
   for(const [k,l] of [["g","Fan"],["y1","Cool 1"],["y2","Cool 2"],["w1","Heat 1"],["w2","Heat 2"],["e","Emergency"]]){chipEls[k]=$("span",{class:"chip",textContent:l});chips.append(chipEls[k])}
   const warn=$("div"),foot=$("div",{class:"note"});
+  const xGrid=$("div",{class:"grid"}),xSec=$("section",{hidden:true},$("h2",{textContent:"Other temperatures"}),xGrid);
+  let xKeys="";
   main.replaceChildren(warn,
     $("section",{},$("h2",{textContent:"Thermostat calls"}),chips),
     $("section",{},$("h2",{textContent:"Blower"}),$("div",{class:"grid"},tile("cfm","Airflow, CFM"),tile("rpm","Motor, RPM"),tile("model","Unit type"))),
     $("section",{},$("h2",{textContent:"Coil water"}),$("div",{class:"grid"},tile("wsup","Supply"),tile("wret","Return"),tile("wd","Return minus supply"))),
     $("section",{},$("h2",{textContent:"Air"}),$("div",{class:"grid"},tile("asup","Supply"),tile("aret","Return"),tile("ad","Return minus supply"))),
-    foot);
+    xSec,foot);
   const tick=async()=>{
     try{
       const d=await get("data");
@@ -138,6 +140,9 @@ async function renderStatus(){
       s.cfm.textContent=d.cfm===undefined?"–":d.cfm;s.rpm.textContent=d.rpm===undefined?"–":d.rpm;s.model.textContent=d.model||"–";
       s.wsup.textContent=fmtF(d.wsup);s.wret.textContent=fmtF(d.wret);s.wd.textContent=diff(d.wret,d.wsup);
       s.asup.textContent=fmtF(d.asup);s.aret.textContent=fmtF(d.aret);s.ad.textContent=diff(d.aret,d.asup);
+      const xk=Object.keys(d).filter(k=>k.startsWith("t_"));
+      if(xk.join()!==xKeys&&xk.length){xKeys=xk.join();xGrid.replaceChildren(...xk.map(k=>tile(k,k.slice(2))));xSec.hidden=false}
+      for(const k of xk)if(s[k])s[k].textContent=fmtF(d[k]);
       warn.replaceChildren();
       if(d.scb_age===undefined)warn.append(msg("No data from the Unico control board. Check the USB cable."));
       if(!d.cal)warn.append(msg("These temperatures are not calibrated, so they can read a degree or so off. Small differences between two of them may not be real."));
@@ -250,21 +255,33 @@ function renderUnit(){
   main.append($("section",{},$("h2",{textContent:"Name"}),field("Unit name",name),$("p",{class:"note",textContent:"A new name changes the unit's address after it restarts."}),$("div",{class:"bar"},
     $("button",{textContent:"Save and restart",on:{click:async()=>{await act(out,async()=>{await post("api/unit",{name:name.value});await post("api/reboot");restarting(out)})}}}))));
   // sensors
-  const opts=info.probes.map(p=>[p.rom,p.rom.slice(-6)+(p.f!==undefined?"  "+p.f.toFixed(1)+" °F":"  no reading")]);
+  const opts=info.probes.filter(p=>!p.gone).map(p=>[p.rom,p.rom.slice(-6)+(p.f!==undefined?"  "+p.f.toFixed(1)+" °F":"  no reading")]);
   const sup=$("select",{}),ret=$("select",{});
   for(const [v,l] of opts){sup.append($("option",{value:v,textContent:l}));ret.append($("option",{value:v,textContent:l}))}
   const cur=r=>{const p=info.probes.find(x=>x.role===r);return p?p.rom:""};
   sup.value=cur("sup");ret.value=cur("ret");
   const offs={};
   const off=(k,l)=>{offs[k]=$("input",{type:"number",step:"0.01",value:info.offsets[k.slice(3)]});return field(l,offs[k])};
+  const xs=info.probes.map(p=>({p,name:$("input",{value:p.key||"",maxLength:8,placeholder:"not used",autocapitalize:"none"}),off:$("input",{type:"number",step:"0.01",value:p.off||0})}));
+  const xRows=$("div");
+  const drawX=()=>xRows.replaceChildren(...xs.filter(x=>x.p.gone||(x.p.rom!==sup.value&&x.p.rom!==ret.value)).map(x=>$("div",{class:"row"},
+    field("Probe "+x.p.rom.slice(-6)+(x.p.gone?", not connected":x.p.f!==undefined?", "+x.p.f.toFixed(1)+" °F":", no reading")+": name",x.name),field("Offset",x.off))));
+  sup.addEventListener("change",drawX);ret.addEventListener("change",drawX);drawX();
   const sens=$("section",{},$("h2",{textContent:"Sensors"}),
-    info.by_order&&info.probes.length?msg("The water probes are assigned by bus order. Warm one in your hand to see which is which, then save."):"",
+    info.by_order&&opts.length>2?msg("More than two probes are connected and the water pair is not chosen, so the water temperatures read nothing. Warm a probe in your hand to see which is which, choose the supply and return, then save."):
+    info.by_order&&opts.length?msg("The water probes are assigned by bus order. Warm one in your hand to see which is which, then save."):"",
     opts.length?$("div",{class:"row"},field("Water supply probe",sup),field("Water return probe",ret)):$("p",{class:"note",textContent:"No water probes found on the 1-wire connector."}),
     $("p",{class:"note",textContent:"Calibration offsets, in °F, are added to each reading."}),
     $("div",{class:"row"},off("offwsup","Water supply"),off("offwret","Water return"),off("offasup","Air supply"),off("offaret","Air return")),
-    $("div",{class:"bar"},$("button",{textContent:"Save sensors",on:{click:()=>act(out,async()=>{
+    $("p",{style:"font-weight:600;margin:14px 0 4px",textContent:"Extra probes"}),
+    $("p",{class:"note",textContent:"Up to "+info.extras_max+" more probes on the 1-wire connector, beside the water pair. Give one a short name (a-z, 0-9 and _, such as ceil) and it reads on the Status tab and on the unit's data line as t_ and the name. Clear the name to stop using it."}),
+    xRows,
+    $("div",{class:"bar"},$("button",{class:"q",textContent:"Find probes",on:{click:()=>act(out,async()=>{
+      await post("api/rescan");await new Promise(r=>setTimeout(r,2500));await refresh();renderUnit();
+    })}}),$("button",{textContent:"Save sensors",on:{click:()=>act(out,async()=>{
       const f={};for(const k in offs)f[k]=offs[k].value;
       if(opts.length>=2){f.romsup=sup.value;f.romret=ret.value}
+      f.extras=xs.filter(x=>x.name.value.trim()&&x.p.rom!==sup.value&&x.p.rom!==ret.value).map(x=>x.p.rom+":"+x.name.value.trim().toLowerCase()+":"+(x.off.value||0)).join(";");
       await post("api/unit",f);await refresh();renderUnit();
       main.firstChild.replaceChildren(msg("Saved.","ok"));
     })}})));

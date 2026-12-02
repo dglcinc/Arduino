@@ -4,6 +4,7 @@
 """A stand-in for the unit, to develop and test the page in a browser with no hardware: python3 sim.py [setup|fallback|recovery|normal]
 Serves index.html and answers the API from memory, with the firmware's rules for login, the X-AirMaster header and the backup.
 The admin password starts as testpass1 in any mode but setup. It runs on localhost only."""
+import re
 import http.server, json, os, secrets, sys, time, urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODE = sys.argv[1] if len(sys.argv) > 1 else "normal"
@@ -15,7 +16,7 @@ S = {"cfm": dict(zip(M, (300, 300, 600, 300, 600, 600))), "rpm": dict(zip(M, (90
      "auto": {"style": "maxcomfort"}, "damper": "powerclose", "cfm_max": 750, "rpm_min": 400, "rpm_max": 1800, "age_s": 0}
 st = {"mode": MODE, "name": "" if MODE == "setup" else "Master Bedroom", "admin": "" if MODE == "setup" else "testpass1", "sessions": set(), "backup": None,
       "job_done": 0.0, "result": "none", "error": "", "t0": time.time(), "probes": [{"rom": "28aabbccdd000001", "role": "sup", "f": 49.81}, {"rom": "28aabbccdd000002", "role": "ret", "f": 55.37}],
-      "off": {"wsup": 0, "wret": 0, "asup": 0, "aret": 0}, "by_order": 1, "log": [], "mqtt": {"host": "", "port": 1883, "user": "", "pass": "", "writes": 0}, "led": 100}
+      "off": {"wsup": 0, "wret": 0, "asup": 0, "aret": 0}, "by_order": 1, "extras": {}, "log": [], "mqtt": {"host": "", "port": 1883, "user": "", "pass": "", "writes": 0}, "led": 100}
 def snapshot():
     return json.loads(json.dumps(S))
 def job(result):
@@ -69,6 +70,9 @@ class H(http.server.BaseHTTPRequestHandler):
             t = time.time() - st["t0"]
             d = {"wsup": 49.81 + st["off"]["wsup"], "wret": 55.37 + st["off"]["wret"], "aret": 76.12 + st["off"]["aret"], "asup": 58.4 + st["off"]["asup"], "g": 1, "y1": 1, "y2": 0, "w1": 0, "w2": 0, "e": 0,
                  "cfm": S["cfm"]["Y1"], "rpm": 1045, "flags": 32, "scb_age": .4, "y2_s": 4312, "cal": 1 if any(st["off"].values()) else 0, "rssi": -61, "uptime_ms": int(t * 1000) + 5000000, "reboots": 1, "last_boot": "WiFi lost", "model": 2430}
+            for rom, (key, off) in st["extras"].items():
+                pr = next((x for x in st["probes"] if x["rom"] == rom), None)
+                if pr: d["t_" + key] = round(pr["f"] + off, 2)
             # The two other units on the tiles are this simulator at other addresses: one idle, one heating on high.
             if self.server.server_port != PORT or unit == "kids-room": d.update(y1=0, w1=1, w2=1, cfm=S["cfm"]["W2"], rpm=1630, model=3036)
             elif self.headers.get("Host", "").startswith("127.0.0.1") or unit == "utility": d.update(g=0, y1=0, cfm=0, rpm=0)
@@ -88,7 +92,13 @@ class H(http.server.BaseHTTPRequestHandler):
             nets = [{"ssid": "redux-test", "rssi": -48, "open": 0}, {"ssid": "Neighbor's \"Net\" <b>x</b>", "rssi": -80, "open": 0}, {"ssid": "CoffeeOpen", "rssi": -70, "open": 1}] if setup else []
             return self.send(200, {"mode": st["mode"], "fw": "1.0.0", "serial": "AM-0001", "name": st["name"], "host": hostname(st["name"]), "ap": "AirMaster-4F2A", "ssid": "" if setup else "redux-test",
                                    "ip": "" if setup else "10.0.0.50", "error": st["error"], "admin": 1 if st["admin"] else 0, "wifi": 0 if st["mode"] == "setup" else 1, "logged_in": 1 if self.logged() else 0,
-                                   "cal": 1 if any(st["off"].values()) else 0, "by_order": st["by_order"], "backup": 1 if st["backup"] else 0, "mqtt_host": st["mqtt"]["host"], "mqtt_port": st["mqtt"]["port"], "mqtt_user": st["mqtt"]["user"], "mqtt_pass_set": 1 if st["mqtt"]["pass"] else 0, "mqtt_writes": st["mqtt"]["writes"], "mqtt_state": "connected" if st["mqtt"]["host"] else "off", "led": st["led"], "offsets": st["off"], "probes": st["probes"], "networks": nets})
+                                   "cal": 1 if any(st["off"].values()) else 0, "by_order": st["by_order"], "extras_max": 6, "backup": 1 if st["backup"] else 0, "mqtt_host": st["mqtt"]["host"], "mqtt_port": st["mqtt"]["port"], "mqtt_user": st["mqtt"]["user"], "mqtt_pass_set": 1 if st["mqtt"]["pass"] else 0, "mqtt_writes": st["mqtt"]["writes"], "mqtt_state": "connected" if st["mqtt"]["host"] else "off", "led": st["led"], "offsets": st["off"], "probes": st["probes"], "networks": nets})
+        if p == "/api/backup":
+            if st["backup"] is None: return self.send(404, {"error": "No original settings are saved."})
+            return self.send(200, {"backup": urllib.parse.urlencode({"cfm." + k: v for k, v in st["backup"]["cfm"].items()}), "ok": 1})
+        if p == "/api/log":
+            if not self.logged(): return self.send(401, {"error": "Log in first."})
+            return self.send(200, {"log": "".join(x + "\n" for x in st["log"])[-2000:]})
         return self.send(404, {"error": "not found"})
     def do_POST(self):
         self.via()
@@ -145,6 +155,26 @@ class H(http.server.BaseHTTPRequestHandler):
                 if f["romsup"] == f["romret"]: return self.send(400, {"error": "Choose two different probes."})
                 st["by_order"] = 0
                 for pr in st["probes"]: pr["role"] = "sup" if pr["rom"] == f["romsup"] else "ret" if pr["rom"] == f["romret"] else ""
+            if "extras" in f:
+                new = {}
+                for item in filter(None, f["extras"].split(";")):
+                    rom, key, off = item.split(":")
+                    if not re.fullmatch(r"[a-z][a-z0-9_]{0,7}", key): return self.send(400, {"error": "A probe name is 1 to 8 of a-z, 0-9 and _, starting with a letter."})
+                    if key in [k for k, _ in new.values()]: return self.send(400, {"error": "Two probes have the same name."})
+                    if st["by_order"]: return self.send(400, {"error": "Choose and save the water supply and return probes first."})
+                    new[rom] = (key, float(off))
+                st["extras"] = new
+                for pr in st["probes"]:
+                    pr.pop("key", None); pr.pop("off", None)
+                    if pr["rom"] in new: pr["key"], pr["off"] = new[pr["rom"]]
+            return self.send(200, {"ok": 1})
+        if p == "/api/wifi":                       # a unit on the network told to try another one
+            if st["mode"] != "normal": return self.send(403, {"error": "On the unit's own network, use the setup page."})
+            if not f.get("ssid"): return self.send(400, {"error": "Choose a WiFi network."})
+            if f.get("pass") and len(f["pass"]) < 8: return self.send(400, {"error": "A WiFi password has at least 8 characters."})
+            st["log"].append("wifi " + f["ssid"]); return self.send(200, {"ok": 1})
+        if p == "/api/rescan":                     # a third probe, as if one had just been plugged in
+            if len(st["probes"]) < 3: st["probes"].append({"rom": "28aabbccdd000003", "role": "", "f": 78.4})
             return self.send(200, {"ok": 1})
         if p in ("/api/reboot", "/api/factory-reset"): return self.send(200, {"ok": 1})
         return self.send(404, {"error": "not found"})

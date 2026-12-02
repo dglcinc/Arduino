@@ -41,8 +41,11 @@
 //   GET /data               the JSON line
 //   GET /settings           the stored settings the unit last saw, and the last job's result
 //   GET /api/info           name, mode, sensors, WiFi, and the networks seen when on the setup network
-//   POST /api/login, /api/logout, /api/setup, /api/unit, /api/settings/read, /api/set, /api/restore, /api/update,
-//        /api/reboot, /api/factory-reset
+//   GET /api/backup         the original settings saved before the first change
+//   GET /api/log            the last 2,000 characters of the log, logged in
+//   POST /api/login, /api/logout, /api/setup, /api/unit, /api/wifi, /api/rescan, /api/settings/read, /api/set,
+//        /api/restore, /api/update, /api/reboot, /api/factory-reset
+// AirMaster/README.md lists every call and its fields. Each change the page makes is one of these calls.
 //
 // Pins: native USB is the host for the Unico's USB board, through TP2 and TP3. GP4 and GP5 are I2C to the DS2482
 // and the ADS1115. GP8 Y1, GP9 Y2, GP10 W1, GP11 W2 and GP12 FAN drive the LEDs through 220 ohm,
@@ -50,7 +53,8 @@
 //
 // The JSON line, which pivac.UnicoSCB reads as JSON and pivac.ArduinoSensor as a Python literal. A sensor that did not read
 // is left out, and every SCB field is left out once no status frame has arrived for 10 s. Temperatures include the
-// offsets saved on the unit, and cal is 1 when any are set, so pivac's own offsets stay zero for such a unit:
+// offsets saved on the unit, and cal is 1 when any are set, so pivac's own offsets stay zero for such a unit. Each extra
+// 1-wire probe the owner named on the Unit tab follows the four as t_<name>, "t_ceil":78.40, with its own offset:
 //   {"wsup":49.81,"wret":55.37,"aret":76.12,"asup":58.40,"g":1,"y1":1,"y2":0,"w1":0,"w2":0,"e":0,"cfm":300,"rpm":1045,
 //    "cfm_g":300,"cfm_y1":300,"cfm_y2":600,"cfm_w1":300,"cfm_w2":600,"cfm_e":600,"flags":32,"model":2430,"scb_age":0.4,
 //    "y2_s":4312,"cal":1,"rssi":-61,"uptime_ms":123456,"reboots":0,"last_boot":"power on"}
@@ -86,7 +90,7 @@
 #include "MqttDiscovery.h"
 #include "web_page.h"
 
-#define FW_VERSION "1.2.6"
+#define FW_VERSION "1.3.1"
 #define LOG_PORT 5515
 #ifndef ROM_WSUP
 #define ROM_WSUP { 0, 0, 0, 0, 0, 0, 0, 0 }
@@ -157,6 +161,7 @@ int           nFound = 0;
 DeviceAddress romWsup = ROM_WSUP;
 DeviceAddress romWret = ROM_WRET;
 bool          romsByIndex = false;
+bool          scanAsked = false;             // the owner pressed Find probes
 
 float    foundF[MAX_PROBES];
 float    wsup = NAN, wret = NAN, aret = NAN, asup = NAN;
@@ -231,6 +236,9 @@ class UdpLog : public Print {
  public:
   size_t write(uint8_t c) override {
     Serial1.write(c);
+    ring[head] = (char)c;                          // the last lines, for GET /api/log
+    head = (head + 1) % sizeof(ring);
+    if (held < sizeof(ring)) held++;
     if (n < sizeof(line)) line[n++] = c;
     if (c == '\n' || n == sizeof(line)) flush();
     return 1;
@@ -245,9 +253,20 @@ class UdpLog : public Print {
 #endif
     n = 0;
   }
+  // The held text, oldest first, as the inside of a JSON string.
+  size_t json(char *b, size_t at, size_t len) {
+    char one[2] = "";
+    for (size_t i = 0; i < held; i++) {
+      one[0] = ring[(head + sizeof(ring) - held + i) % sizeof(ring)];
+      at = unit::jsonStr(b, at, len, one);
+    }
+    return at;
+  }
  private:
   uint8_t line[200];
   size_t  n = 0;
+  char    ring[2000];
+  size_t  head = 0, held = 0;
 };
 UdpLog Log;
 
@@ -278,23 +297,44 @@ bool romIsZero(const DeviceAddress a) {
   return true;
 }
 
+// A probe already known keeps its last reading through a scan, so a scan for a missing probe costs the others nothing.
 void scanBus() {
-  DeviceAddress a;
+  DeviceAddress a, was[MAX_PROBES];
+  float wasF[MAX_PROBES];
+  int nWas = nFound;
+  memcpy(was, found, sizeof(was));
+  memcpy(wasF, foundF, sizeof(wasF));
   nFound = 0;
   bus.resetSearch();
   while (nFound < MAX_PROBES && bus.search(a)) {
     if (a[0] != 0x28) continue;
     foundF[nFound] = NAN;
+    bool known = false;
+    for (int i = 0; i < nWas; i++) if (!memcmp(was[i], a, 8)) { foundF[nFound] = wasF[i]; known = true; }
     memcpy(found[nFound++], a, 8);
     bus.setResolution12(a);
-    Log.printf("probe %02X %02X %02X %02X %02X %02X %02X %02X\n", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    if (!known) Log.printf("probe %02X %02X %02X %02X %02X %02X %02X %02X\n", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
   }
 }
 
-float probeF(const DeviceAddress rom, int index) {
-  if (romsByIndex) return index < nFound ? foundF[index] : NAN;
+// The reading of the probe with this ROM, without an offset; NAN when it is not on the bus or did not read.
+float romF(const uint8_t rom[8]) {
   for (int i = 0; i < nFound; i++) if (!memcmp(found[i], rom, 8)) return foundF[i];
   return NAN;
+}
+
+// Unpinned, the water pair is the first two probes in search order, which holds only while there are two: a third can
+// sort ahead of either. With more than two the pair reads nothing until the owner chooses them on the Unit tab.
+bool orderAmbiguous() { return romsByIndex && nFound > 2; }
+
+float probeF(const DeviceAddress rom, int index) {
+  if (romsByIndex) return index < nFound && !orderAmbiguous() ? foundF[index] : NAN;
+  return romF(rom);
+}
+
+bool extraMissing() {
+  for (const unit::ExtraProbe &e : cfg.extras) if (e.used() && !isfinite(romF(e.rom))) return true;
+  return false;
 }
 
 void serviceDs(uint32_t now) {
@@ -313,7 +353,8 @@ void serviceDs(uint32_t now) {
     bus.convertAll();
   }
   bool missing = romsByIndex ? nFound < 2 : !(isfinite(probeF(romWsup, 0)) && isfinite(probeF(romWret, 1)));
-  if (missing && now - lastScan >= RESCAN_MS) {
+  if ((missing || extraMissing() || scanAsked) && (scanAsked || now - lastScan >= RESCAN_MS)) {
+    scanAsked = false;
     lastScan = now;
     scanBus();
   }
@@ -412,6 +453,12 @@ void buildLine(char *b, size_t len, uint32_t now) {
   n = addF(b, n, len, "wret", wret);
   n = addF(b, n, len, "aret", aret);
   n = addF(b, n, len, "asup", asup);
+  for (const unit::ExtraProbe &e : cfg.extras) {
+    if (!e.used()) continue;
+    char k[16];
+    mqttha::extraKey(e.key, k, sizeof(k));
+    n = addF(b, n, len, k, romF(e.rom) + e.off);
+  }
   if (haveFrame && now - lastFrameMs < SCB_REPORT_MS) {
     const ScbStatus &s = parser.status;
     n = addU(b, n, len, "g", s.g);
@@ -462,7 +509,7 @@ void settingsJson(char *b, size_t len, uint32_t now) {
 
 bool saveUnit() {
   if (!fsOk) return false;
-  static char b[1500];
+  static char b[1800];
   size_t n = unit::saveConfig(cfg, b, sizeof(b));
   if (n >= sizeof(b)) return false;
   File f = LittleFS.open("/unit.tmp", "w");
@@ -478,7 +525,7 @@ void loadUnit() {
   if (!fsOk) return;
   File f = LittleFS.open(CONFIG_FILE, "r");
   if (!f) return;
-  static char b[1500];
+  static char b[1800];
   size_t n = f.read((uint8_t *)b, sizeof(b) - 1);
   f.close();
   b[n] = 0;
@@ -930,6 +977,7 @@ char     mqttStatus[64] = "off";
 char     mqId[9] = "";
 uint32_t mqNextTry = 0, mqBackoff = MQTT_RETRY_MIN_MS, mqLastState = 0, mqAckSince = 0, mqLastWrite = 0;
 size_t   mqDiscovery = 0;
+char     mqGone[unit::MAX_EXTRAS][unit::EXTRA_KEY_MAX + 1] = {};   // extra probes the owner unnamed, to remove from Home Assistant
 int      mqWrites = 0;
 bool     mqWroteOnce = false;
 
@@ -1055,8 +1103,18 @@ void serviceMqtt(uint32_t now) {
         mqttStop("the broker did not answer as MQTT");
       }
       break;
-    case MQ_DISCOVERY:                                // one message a pass, so the USB link keeps being read
-      if (mqttha::discovery(mqDiscovery, u, cfg.mqttWrites, 200, job.cfmMax ? job.cfmMax : 750, topic, sizeof(topic), payload, sizeof(payload))) {
+    case MQ_DISCOVERY: {                              // one message a pass, so the USB link keeps being read
+      bool removed = false;
+      for (auto &g : mqGone) {
+        if (!g[0]) continue;
+        mqttha::extraGone(u, g, topic, sizeof(topic), payload);
+        mqtt.publish(topic, payload, true, now);
+        g[0] = 0;
+        removed = true;
+        break;
+      }
+      if (removed) break;
+      if (mqttha::discovery(mqDiscovery, u, cfg.mqttWrites, 200, job.cfmMax ? job.cfmMax : 750, topic, sizeof(topic), payload, sizeof(payload), cfg.extras)) {
         mqtt.publish(topic, payload, true, now);
         mqDiscovery++;
       } else {
@@ -1065,10 +1123,11 @@ void serviceMqtt(uint32_t now) {
         mqPhase = MQ_RUN;
       }
       break;
+    }
     case MQ_RUN:
       if (now - mqLastState >= MQTT_STATE_MS) {
         mqLastState = now;
-        static char line[768];
+        static char line[900];
         buildLine(line, sizeof(line), now);
         mqttha::baseTopic(u, "state", topic, sizeof(topic));
         mqtt.publish(topic, line, false, now);
@@ -1222,6 +1281,7 @@ void infoJson(char *b, size_t len, const HttpRequest &r, uint32_t now) {
          haveFrame && millis() - lastFrameMs < SCB_REPORT_MS ? parser.status.model : 0);
   n = ap(b, n, len, "\"admin\":%d,\"wifi\":%d,\"logged_in\":%d,\"cal\":%d,\"by_order\":%d,\"backup\":%d,", cfg.hasAdmin() ? 1 : 0, cfg.hasWifi() ? 1 : 0,
          loggedIn(r, now) ? 1 : 0, cfg.calibrated() ? 1 : 0, romsByIndex ? 1 : 0, backupSaved ? 1 : 0);
+  n = ap(b, n, len, "\"extras_max\":%d,", unit::MAX_EXTRAS);
   n = apStr(b, n, len, "mqtt_host", cfg.mqttHost);
   n = apStr(b, n, len, "mqtt_user", cfg.mqttUser);
   n = apStr(b, n, len, "mqtt_state", mqttStatus);
@@ -1231,10 +1291,23 @@ void infoJson(char *b, size_t len, const HttpRequest &r, uint32_t now) {
   for (int i = 0; i < nFound; i++) {
     char rom[17];
     unit::toHex(found[i], 8, rom);
-    const char *role = romsByIndex ? (i == 0 ? "sup" : i == 1 ? "ret" : "") : !memcmp(found[i], romWsup, 8) ? "sup" : !memcmp(found[i], romWret, 8) ? "ret" : "";
+    const char *role = romsByIndex ? (orderAmbiguous() ? "" : i == 0 ? "sup" : i == 1 ? "ret" : "") : !memcmp(found[i], romWsup, 8) ? "sup" : !memcmp(found[i], romWret, 8) ? "ret" : "";
     n = ap(b, n, len, "%s{\"rom\":\"%s\",\"role\":\"%s\"", i ? "," : "", rom, role);
     if (isfinite(foundF[i])) n = ap(b, n, len, ",\"f\":%.2f", foundF[i]);
+    for (const unit::ExtraProbe &e : cfg.extras) {
+      if (e.used() && !memcmp(e.rom, found[i], 8)) n = ap(b, n, len, ",\"key\":\"%s\",\"off\":%.3f", e.key, e.off);
+    }
     n = ap(b, n, len, "}");
+  }
+  bool any = nFound > 0;
+  for (const unit::ExtraProbe &e : cfg.extras) {       // named and no longer on the bus, so the owner can see and remove it
+    bool onBus = false;
+    for (int i = 0; i < nFound; i++) if (!memcmp(e.rom, found[i], 8)) onBus = true;
+    if (!e.used() || onBus) continue;
+    char rom[17];
+    unit::toHex(e.rom, 8, rom);
+    n = ap(b, n, len, "%s{\"rom\":\"%s\",\"role\":\"\",\"key\":\"%s\",\"off\":%.3f,\"gone\":1}", any ? "," : "", rom, e.key, e.off);
+    any = true;
   }
   n = ap(b, n, len, "],\"networks\":[");
   if (mode != M_NORMAL) {
@@ -1309,6 +1382,34 @@ int postGroup(const char *form, char *body, size_t len, uint32_t now) {
   return 200;
 }
 
+// A WiFi to try on the next boot. startNetwork() saves it for good only once the join works, and keeps the saved one otherwise.
+bool saveWifiTrial(const char *ssid, const char *pass) {
+  File f = LittleFS.open(TRY_FILE, "w");
+  if (!f) return false;
+  f.print("ssid=");
+  for (const char *p = ssid; *p; p++) f.printf("%%%02X", (unsigned char)*p);
+  f.print("&pass=");
+  for (const char *p = pass; *p; p++) f.printf("%%%02X", (unsigned char)*p);
+  f.close();
+  return true;
+}
+
+// A new WiFi for a unit already on the network, from a logged-in caller. The unit restarts and tries it; if the join fails it
+// returns to the saved WiFi and /api/info gives the reason as error.
+int postWifi(const char *form, char *body, size_t len, uint32_t now) {
+  if (mode != M_NORMAL) return jobError(body, len, 403, "On the unit's own network, use the setup page.");
+  char ssid[33] = "", pass[64] = "";
+  if (!unit::formGet(form, "ssid", ssid, sizeof(ssid)) || !ssid[0]) return jobError(body, len, 400, "Choose a WiFi network.");
+  unit::formGet(form, "pass", pass, sizeof(pass));
+  if (pass[0] && strlen(pass) < 8) return jobError(body, len, 400, "A WiFi password has at least 8 characters.");
+  if (!fsOk || !saveWifiTrial(ssid, pass)) return jobError(body, len, 500, "could not save");
+  Log.printf("wifi: %.32s to be tried after a restart\n", ssid);
+  snprintf(body, len, "{\"ok\":1}");
+  rebootAt = now + 1500;
+  if (!rebootAt) rebootAt = 1;
+  return 200;
+}
+
 // The first-setup form, and the same form on recovery or fallback, where a blank field keeps what is saved.
 int postSetup(const char *form, char *body, size_t len, uint32_t now) {
   if (mode == M_NORMAL) return jobError(body, len, 403, "setup is only open on the unit's own network");
@@ -1328,15 +1429,7 @@ int postSetup(const char *form, char *body, size_t len, uint32_t now) {
     cfg.solo = true;
   }
   if (!saveUnit()) return jobError(body, len, 500, "could not save");
-  if (hasSsid) {
-    File f = LittleFS.open(TRY_FILE, "w");           // saved for good only once the join works, in startNetwork()
-    if (!f) return jobError(body, len, 500, "could not save");
-    f.print("ssid=");
-    for (const char *p = ssid; *p; p++) f.printf("%%%02X", (unsigned char)*p);
-    f.print("&pass=");
-    for (const char *p = pass; *p; p++) f.printf("%%%02X", (unsigned char)*p);
-    f.close();
-  }
+  if (hasSsid && !saveWifiTrial(ssid, pass)) return jobError(body, len, 500, "could not save");
   char label[48];
   unit::hostName(cfg.name, identity.unitId, label, sizeof(label));
   size_t n = ap(body, 0, len, "{");
@@ -1364,6 +1457,31 @@ int postUnit(const char *form, char *body, size_t len) {
     memcpy(cfg.romSup, a, 8);
     memcpy(cfg.romRet, b, 8);
     useSavedProbes();
+  }
+  static char ex[unit::MAX_EXTRAS * 40];
+  if (unit::formGet(form, "extras", ex, sizeof(ex))) {       // the whole list; empty clears it
+    unit::ExtraProbe list[unit::MAX_EXTRAS];
+    const char *why = "";
+    if (!unit::parseExtras(ex, list, &why)) return jobError(body, len, 400, why);
+    bool anyExtra = false;
+    for (const unit::ExtraProbe &e : list) {
+      if (!e.used()) continue;
+      anyExtra = true;
+      if (!memcmp(e.rom, romWsup, 8) || !memcmp(e.rom, romWret, 8)) return jobError(body, len, 400, "A water probe cannot also be an extra probe.");
+    }
+    if (anyExtra && romsByIndex) return jobError(body, len, 400, "Choose and save the water supply and return probes first.");
+    for (const unit::ExtraProbe &old : cfg.extras) {         // a name that goes leaves Home Assistant too
+      bool kept = false;
+      for (const unit::ExtraProbe &e : list) if (old.used() && !strcmp(old.key, e.key)) kept = true;
+      if (!old.used() || kept) continue;
+      for (auto &g : mqGone) if (!g[0]) { strcpy(g, old.key); break; }
+    }
+    for (int i = 0; i < unit::MAX_EXTRAS; i++) cfg.extras[i] = list[i];
+    if (mqPhase == MQ_RUN) { mqDiscovery = 0; mqPhase = MQ_DISCOVERY; }
+  } else {
+    for (const unit::ExtraProbe &e : cfg.extras) {
+      if (e.used() && (!memcmp(e.rom, romWsup, 8) || !memcmp(e.rom, romWret, 8))) return jobError(body, len, 400, "A water probe cannot also be an extra probe.");
+    }
   }
   if (unit::formGet(form, "mqtthost", v, sizeof(v))) {       // the MQTT form always sends this
     strcpy(cfg.mqttHost, v);
@@ -1447,6 +1565,24 @@ int route(WiFiClient &c, const HttpRequest &r, char *form, char *body, size_t le
       else snprintf(body, len, "{\"id\":\"%s\"}", id);
       return 200;
     }
+    if (!strcmp(t, "/api/backup")) {               // the original settings /api/restore would write, as the form it sends
+      static char saved[FORM_MAX + 1];
+      File f = fsOk ? LittleFS.open(BACKUP_FILE, "r") : File();
+      if (!f) return jobError(body, len, 404, "No original settings are saved.");
+      saved[f.read((uint8_t *)saved, FORM_MAX)] = 0;
+      f.close();
+      size_t n = ap(body, 0, len, "{");
+      n = apStr(body, n, len, "backup", saved);
+      n = ap(body, n, len, "\"ok\":1}");
+      return 200;
+    }
+    if (!strcmp(t, "/api/log")) {                  // the last 2,000 characters of the log on GP0
+      if (!loggedIn(r, now)) return jobError(body, len, 401, "Log in first.");
+      size_t n = ap(body, 0, len, "{\"log\":\"");
+      n = Log.json(body, n, len - 4);
+      ap(body, n, len, "\"}");
+      return 200;
+    }
     if (!strcmp(t, "/")) return 0;                 // the page
     return jobError(body, len, 404, "not found");
   }
@@ -1494,6 +1630,12 @@ int route(WiFiClient &c, const HttpRequest &r, char *form, char *body, size_t le
       *extra = cookie;
     }
     return code;
+  }
+  if (!strcmp(t, "/api/wifi")) return postWifi(form, body, len, now);
+  if (!strcmp(t, "/api/rescan")) {               // a probe plugged in since power-up; the search runs on the next pass
+    scanAsked = true;
+    snprintf(body, len, "{\"ok\":1}");
+    return 200;
   }
   if (!strcmp(t, "/api/settings/read")) return startJob(nullptr, body, len, now);
   if (!strcmp(t, "/api/set")) {
