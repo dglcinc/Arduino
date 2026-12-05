@@ -15,6 +15,8 @@ python3 -m venv ~/.config/airmaster/venv
 
 `sheet` makes 12 new identities, records them in the ledger and prints a Letter page of 12 labels, in serial order. Print at 100 % and check the 50 mm bar. The PDF is kept in `~/.config/airmaster/labels`.
 
+The label is the Rev D one, a 56.8 × 54.4 mm rectangle for the pocket in the printed case's face. `--rev c` on `sheet` or `labels` prints the notched 57 × 60 mm label for a Rev C board in its Hammond box. A unit moved from a Rev C box to a Rev D case keeps its identity: `labels AM-0003` prints its label again in the Rev D shape.
+
 ## Flash boards
 
 ```bash

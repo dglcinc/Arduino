@@ -231,12 +231,12 @@ def flash_one(board, firmware, ledger, force_new, serial=None):
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-def write_labels(units, ledger, send_to_printer, printer):
+def write_labels(units, ledger, send_to_printer, printer, rev="d"):
     import label
     folder = os.path.join(os.path.dirname(ledger), "labels")
     private_dir(folder)
-    path = os.path.join(folder, "%s_to_%s.pdf" % (units[0]["serial"], units[-1]["serial"]))
-    label.sheet_pdf(units, path)
+    path = os.path.join(folder, "%s_to_%s%s.pdf" % (units[0]["serial"], units[-1]["serial"], "_revc" if rev == "c" else ""))
+    label.sheet_pdf(units, path, rev)
     os.chmod(path, 0o600)
     print("labels: " + path)
     if send_to_printer:
@@ -255,7 +255,7 @@ def cmd_sheet(a):
         make_identity(r["serial"], r["unit_id"], r["password"])
         new.append(r)
     write_ledger(a.ledger, rows + new)
-    write_labels(new, a.ledger, a.print_labels, a.printer)
+    write_labels(new, a.ledger, a.print_labels, a.printer, a.rev)
     print("%d new labels, %s to %s; %d unused in all." % (len(new), new[0]["serial"], new[-1]["serial"], len(unused(rows + new))))
     return 0
 
@@ -304,7 +304,7 @@ def cmd_labels(a):
     missing = set(a.serials) - {r["serial"] for r in units}
     if missing or not units:
         sys.exit("not in the ledger: " + (", ".join(sorted(missing)) or "no units yet"))
-    write_labels(units, a.ledger, a.print_labels, a.printer)
+    write_labels(units, a.ledger, a.print_labels, a.printer, a.rev)
     return 0
 
 
@@ -322,6 +322,7 @@ def main(argv=None):
     n.add_argument("--count", type=int, default=12, help="labels to make; a page holds 12")
     n.add_argument("--print", dest="print_labels", action="store_true", help="send the sheet to the printer")
     n.add_argument("--printer")
+    n.add_argument("--rev", choices=("c", "d"), default="d", help="label shape: d for the printed Rev D case, c for the Rev C Hammond box")
     n.set_defaults(func=cmd_sheet)
     f = sub.add_parser("flash", help="flash boards one after another, each with the next unused label")
     f.add_argument("--uf2", required=True, help="AirMaster.ino.uf2 from the build")
@@ -334,6 +335,7 @@ def main(argv=None):
     l.add_argument("serials", nargs="*", help="serial numbers; none means every unit")
     l.add_argument("--print", dest="print_labels", action="store_true")
     l.add_argument("--printer")
+    l.add_argument("--rev", choices=("c", "d"), default="d", help="label shape: d for the printed Rev D case, c for the Rev C Hammond box")
     l.set_defaults(func=cmd_labels)
     r = sub.add_parser("retire", help="void every unused label; the next flash takes a label from a newer sheet")
     r.add_argument("--all", action="store_true", help="void flashed units too")

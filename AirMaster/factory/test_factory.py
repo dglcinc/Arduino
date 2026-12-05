@@ -129,6 +129,23 @@ def main():
     assert len(pws) == 2000 and all(len(p) == 8 and set(p) <= set(af.ALPHABET) for p in pws)
     print("factory flow ok,", len(fw) // 512, "firmware blocks")
 
+    # Labels: each shape at its own size, carrying the unit's own details and a code that fits it
+    try:
+        import label
+    except ImportError:
+        print("labels skipped: segno is not installed")
+    else:
+        for rev, (w, h) in (("c", (57.0, 60.0)), ("d", (56.8, 54.4))):
+            g = label.svg("AM-0123", "4F2A", "abcd2345", rev=rev)
+            assert 'width="%.1fmm" height="%.1fmm"' % (w, h) in g, rev
+            assert all(x in g for x in ("AirMaster-4F2A", "abcd2345", "AM-0123", "1-WIRE", "24 VAC")), rev
+        d = label.svg("AM-0123", "4F2A", "abcd2345", rev="d")
+        assert all(x in d for x in (">SUP<", ">RET<", "for the Unico SMART controller")) and "AIR NTC" not in d
+        # the two label commands take --rev
+        for cmd in (["sheet"], ["labels"]):
+            assert "--rev" in subprocess.run([sys.executable, af.__file__] + cmd + ["--help"], capture_output=True, text=True).stdout
+        print("labels ok")
+
     # The firmware's parser agrees with this tool's page
     src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "AirHandlerPico")
     exe = os.path.join(t, "idcheck")
