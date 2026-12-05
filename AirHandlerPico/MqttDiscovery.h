@@ -71,9 +71,22 @@ inline size_t common(const Unit &u, const char *key, const char *name, char *b, 
     nm, u.id, key, u.id, u.id, u.id, dn, u.serial, u.fw, u.host, key);
 }
 
-// Writes entity i's topic and retained payload; false past the end. i runs through the sensors, then the stored airflows.
-// With writes off, the airflow numbers come out as empty payloads, which removes them from Home Assistant.
-inline bool discovery(size_t i, const Unit &u, bool writes, unsigned cfmMin, unsigned cfmMax, char *topic, size_t tlen, char *b, size_t len) {
+// The JSON key of an extra probe, which is also its entity id: t_ceil.
+inline void extraKey(const char *key, char *out, size_t len) { snprintf(out, len, "t_%s", key); }
+
+// The topic of an extra probe's entity with an empty payload, which removes it from Home Assistant once its name is gone.
+inline void extraGone(const Unit &u, const char *key, char *topic, size_t tlen, char *b) {
+  char k[16];
+  extraKey(key, k, sizeof(k));
+  configTopic("sensor", u, k, topic, tlen);
+  b[0] = 0;
+}
+
+// Writes entity i's topic and retained payload; false past the end. i runs through the sensors, then the stored airflows,
+// then the extra probes the owner named. With writes off, the airflow numbers come out as empty payloads, which removes
+// them from Home Assistant.
+inline bool discovery(size_t i, const Unit &u, bool writes, unsigned cfmMin, unsigned cfmMax, char *topic, size_t tlen, char *b, size_t len,
+                      const unit::ExtraProbe *extras = nullptr) {
   if (i < N_ENTITIES) {
     const Entity &e = ENTITIES[i];
     configTopic(e.component, u, e.key, topic, tlen);
@@ -86,7 +99,20 @@ inline bool discovery(size_t i, const Unit &u, bool writes, unsigned cfmMin, uns
     return true;
   }
   i -= N_ENTITIES;
-  if (i >= N_STORED) return false;
+  if (i >= N_STORED) {
+    i -= N_STORED;
+    for (int x = 0; extras && x < unit::MAX_EXTRAS; x++) {
+      if (!extras[x].used() || i--) continue;
+      char k[16], name[32];
+      extraKey(extras[x].key, k, sizeof(k));
+      snprintf(name, sizeof(name), "Temperature %s", extras[x].key);
+      configTopic("sensor", u, k, topic, tlen);
+      size_t n = common(u, k, name, b, len);
+      snprintf(b + n, len - n, ",\"device_class\":\"temperature\",\"unit_of_measurement\":\"°F\",\"state_class\":\"measurement\"}");
+      return true;
+    }
+    return false;
+  }
   const Stored &s = STORED[i];
   configTopic("number", u, s.key, topic, tlen);
   if (!writes) {
