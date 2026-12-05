@@ -41,8 +41,11 @@
 //   GET /data               the JSON line
 //   GET /settings           the stored settings the unit last saw, and the last job's result
 //   GET /api/info           name, mode, sensors, WiFi, and the networks seen when on the setup network
-//   POST /api/login, /api/logout, /api/setup, /api/unit, /api/rescan, /api/settings/read, /api/set, /api/restore,
-//        /api/update, /api/reboot, /api/factory-reset
+//   GET /api/backup         the original settings saved before the first change
+//   GET /api/log            the last 2,000 characters of the log, logged in
+//   POST /api/login, /api/logout, /api/setup, /api/unit, /api/wifi, /api/rescan, /api/settings/read, /api/set,
+//        /api/restore, /api/update, /api/reboot, /api/factory-reset
+// AirMaster/README.md lists every call and its fields. Each change the page makes is one of these calls.
 //
 // Pins: native USB is the host for the Unico's USB board, through TP2 and TP3. GP4 and GP5 are I2C to the DS2482
 // and the ADS1115. GP8 Y1, GP9 Y2, GP10 W1, GP11 W2 and GP12 FAN drive the LEDs through 220 ohm,
@@ -87,7 +90,7 @@
 #include "MqttDiscovery.h"
 #include "web_page.h"
 
-#define FW_VERSION "1.3.0"
+#define FW_VERSION "1.3.1"
 #define LOG_PORT 5515
 #ifndef ROM_WSUP
 #define ROM_WSUP { 0, 0, 0, 0, 0, 0, 0, 0 }
@@ -233,6 +236,9 @@ class UdpLog : public Print {
  public:
   size_t write(uint8_t c) override {
     Serial1.write(c);
+    ring[head] = (char)c;                          // the last lines, for GET /api/log
+    head = (head + 1) % sizeof(ring);
+    if (held < sizeof(ring)) held++;
     if (n < sizeof(line)) line[n++] = c;
     if (c == '\n' || n == sizeof(line)) flush();
     return 1;
@@ -247,9 +253,20 @@ class UdpLog : public Print {
 #endif
     n = 0;
   }
+  // The held text, oldest first, as the inside of a JSON string.
+  size_t json(char *b, size_t at, size_t len) {
+    char one[2] = "";
+    for (size_t i = 0; i < held; i++) {
+      one[0] = ring[(head + sizeof(ring) - held + i) % sizeof(ring)];
+      at = unit::jsonStr(b, at, len, one);
+    }
+    return at;
+  }
  private:
   uint8_t line[200];
   size_t  n = 0;
+  char    ring[2000];
+  size_t  head = 0, held = 0;
 };
 UdpLog Log;
 
@@ -1365,6 +1382,34 @@ int postGroup(const char *form, char *body, size_t len, uint32_t now) {
   return 200;
 }
 
+// A WiFi to try on the next boot. startNetwork() saves it for good only once the join works, and keeps the saved one otherwise.
+bool saveWifiTrial(const char *ssid, const char *pass) {
+  File f = LittleFS.open(TRY_FILE, "w");
+  if (!f) return false;
+  f.print("ssid=");
+  for (const char *p = ssid; *p; p++) f.printf("%%%02X", (unsigned char)*p);
+  f.print("&pass=");
+  for (const char *p = pass; *p; p++) f.printf("%%%02X", (unsigned char)*p);
+  f.close();
+  return true;
+}
+
+// A new WiFi for a unit already on the network, from a logged-in caller. The unit restarts and tries it; if the join fails it
+// returns to the saved WiFi and /api/info gives the reason as error.
+int postWifi(const char *form, char *body, size_t len, uint32_t now) {
+  if (mode != M_NORMAL) return jobError(body, len, 403, "On the unit's own network, use the setup page.");
+  char ssid[33] = "", pass[64] = "";
+  if (!unit::formGet(form, "ssid", ssid, sizeof(ssid)) || !ssid[0]) return jobError(body, len, 400, "Choose a WiFi network.");
+  unit::formGet(form, "pass", pass, sizeof(pass));
+  if (pass[0] && strlen(pass) < 8) return jobError(body, len, 400, "A WiFi password has at least 8 characters.");
+  if (!fsOk || !saveWifiTrial(ssid, pass)) return jobError(body, len, 500, "could not save");
+  Log.printf("wifi: %.32s to be tried after a restart\n", ssid);
+  snprintf(body, len, "{\"ok\":1}");
+  rebootAt = now + 1500;
+  if (!rebootAt) rebootAt = 1;
+  return 200;
+}
+
 // The first-setup form, and the same form on recovery or fallback, where a blank field keeps what is saved.
 int postSetup(const char *form, char *body, size_t len, uint32_t now) {
   if (mode == M_NORMAL) return jobError(body, len, 403, "setup is only open on the unit's own network");
@@ -1384,15 +1429,7 @@ int postSetup(const char *form, char *body, size_t len, uint32_t now) {
     cfg.solo = true;
   }
   if (!saveUnit()) return jobError(body, len, 500, "could not save");
-  if (hasSsid) {
-    File f = LittleFS.open(TRY_FILE, "w");           // saved for good only once the join works, in startNetwork()
-    if (!f) return jobError(body, len, 500, "could not save");
-    f.print("ssid=");
-    for (const char *p = ssid; *p; p++) f.printf("%%%02X", (unsigned char)*p);
-    f.print("&pass=");
-    for (const char *p = pass; *p; p++) f.printf("%%%02X", (unsigned char)*p);
-    f.close();
-  }
+  if (hasSsid && !saveWifiTrial(ssid, pass)) return jobError(body, len, 500, "could not save");
   char label[48];
   unit::hostName(cfg.name, identity.unitId, label, sizeof(label));
   size_t n = ap(body, 0, len, "{");
@@ -1528,6 +1565,24 @@ int route(WiFiClient &c, const HttpRequest &r, char *form, char *body, size_t le
       else snprintf(body, len, "{\"id\":\"%s\"}", id);
       return 200;
     }
+    if (!strcmp(t, "/api/backup")) {               // the original settings /api/restore would write, as the form it sends
+      static char saved[FORM_MAX + 1];
+      File f = fsOk ? LittleFS.open(BACKUP_FILE, "r") : File();
+      if (!f) return jobError(body, len, 404, "No original settings are saved.");
+      saved[f.read((uint8_t *)saved, FORM_MAX)] = 0;
+      f.close();
+      size_t n = ap(body, 0, len, "{");
+      n = apStr(body, n, len, "backup", saved);
+      n = ap(body, n, len, "\"ok\":1}");
+      return 200;
+    }
+    if (!strcmp(t, "/api/log")) {                  // the last 2,000 characters of the log on GP0
+      if (!loggedIn(r, now)) return jobError(body, len, 401, "Log in first.");
+      size_t n = ap(body, 0, len, "{\"log\":\"");
+      n = Log.json(body, n, len - 4);
+      ap(body, n, len, "\"}");
+      return 200;
+    }
     if (!strcmp(t, "/")) return 0;                 // the page
     return jobError(body, len, 404, "not found");
   }
@@ -1576,6 +1631,7 @@ int route(WiFiClient &c, const HttpRequest &r, char *form, char *body, size_t le
     }
     return code;
   }
+  if (!strcmp(t, "/api/wifi")) return postWifi(form, body, len, now);
   if (!strcmp(t, "/api/rescan")) {               // a probe plugged in since power-up; the search runs on the next pass
     scanAsked = true;
     snprintf(body, len, "{\"ok\":1}");

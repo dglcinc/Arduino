@@ -93,6 +93,12 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, {"mode": st["mode"], "fw": "1.0.0", "serial": "AM-0001", "name": st["name"], "host": hostname(st["name"]), "ap": "AirMaster-4F2A", "ssid": "" if setup else "redux-test",
                                    "ip": "" if setup else "10.0.0.50", "error": st["error"], "admin": 1 if st["admin"] else 0, "wifi": 0 if st["mode"] == "setup" else 1, "logged_in": 1 if self.logged() else 0,
                                    "cal": 1 if any(st["off"].values()) else 0, "by_order": st["by_order"], "extras_max": 6, "backup": 1 if st["backup"] else 0, "mqtt_host": st["mqtt"]["host"], "mqtt_port": st["mqtt"]["port"], "mqtt_user": st["mqtt"]["user"], "mqtt_pass_set": 1 if st["mqtt"]["pass"] else 0, "mqtt_writes": st["mqtt"]["writes"], "mqtt_state": "connected" if st["mqtt"]["host"] else "off", "led": st["led"], "offsets": st["off"], "probes": st["probes"], "networks": nets})
+        if p == "/api/backup":
+            if st["backup"] is None: return self.send(404, {"error": "No original settings are saved."})
+            return self.send(200, {"backup": urllib.parse.urlencode({"cfm." + k: v for k, v in st["backup"]["cfm"].items()}), "ok": 1})
+        if p == "/api/log":
+            if not self.logged(): return self.send(401, {"error": "Log in first."})
+            return self.send(200, {"log": "".join(x + "\n" for x in st["log"])[-2000:]})
         return self.send(404, {"error": "not found"})
     def do_POST(self):
         self.via()
@@ -162,6 +168,11 @@ class H(http.server.BaseHTTPRequestHandler):
                     pr.pop("key", None); pr.pop("off", None)
                     if pr["rom"] in new: pr["key"], pr["off"] = new[pr["rom"]]
             return self.send(200, {"ok": 1})
+        if p == "/api/wifi":                       # a unit on the network told to try another one
+            if st["mode"] != "normal": return self.send(403, {"error": "On the unit's own network, use the setup page."})
+            if not f.get("ssid"): return self.send(400, {"error": "Choose a WiFi network."})
+            if f.get("pass") and len(f["pass"]) < 8: return self.send(400, {"error": "A WiFi password has at least 8 characters."})
+            st["log"].append("wifi " + f["ssid"]); return self.send(200, {"ok": 1})
         if p == "/api/rescan":                     # a third probe, as if one had just been plugged in
             if len(st["probes"]) < 3: st["probes"].append({"rom": "28aabbccdd000003", "role": "", "f": 78.4})
             return self.send(200, {"ok": 1})

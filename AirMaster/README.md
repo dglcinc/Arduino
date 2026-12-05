@@ -75,6 +75,45 @@ Choose and save the water pair before naming an extra probe. A unit with no pair
 
 One probe that leaks to its pipe or shorts the data line takes every probe on the connector down, the water pair included. Splice extras so that one can be lifted off alone.
 
+## The API
+
+Every change the page makes is one of the calls below, so a script on the network can do all of it. Two things need a person at the unit: first setup, because a new unit has no WiFi to be reached on, and the three power cycles that reset a forgotten password.
+
+Reading needs no login. A change needs the `X-AirMaster: 1` header and the login cookie, which `POST /api/login` returns and which lasts 30 days. Bodies are form-encoded and answers are JSON; an error carries `error` and an HTTP status of 400 or above.
+
+```
+curl -c jar -H 'X-AirMaster: 1' --data-urlencode password@pwfile http://kitchen.local/api/login
+curl -b jar -H 'X-AirMaster: 1' -d led=40 http://kitchen.local/api/unit
+curl -b jar -H 'X-AirMaster: 1' --data-binary @AirMaster.ino.bin http://kitchen.local/api/update
+```
+
+| Call | Login | Does |
+|---|---|---|
+| `GET /data` | no | The data line |
+| `GET /settings` | no | Stored SCB settings, job state |
+| `GET /api/info` | no | Unit, WiFi, probes, offsets |
+| `GET /api/units` | no | The other units heard |
+| `GET /api/backup` | no | The saved original settings |
+| `GET /api/log` | yes | The last 2,000 characters of the log |
+| `POST /api/login` | | `password`; sets the cookie |
+| `POST /api/logout` | yes | Clears the cookie |
+| `POST /api/unit` | yes | Unit settings, note 1 |
+| `POST /api/wifi` | yes | Another WiFi, note 2 |
+| `POST /api/rescan` | yes | Searches the 1-wire bus |
+| `POST /api/settings/read` | yes | Reads the SCB's settings, note 3 |
+| `POST /api/set` | yes | Changes SCB settings, note 3 |
+| `POST /api/restore` | yes | Writes the original settings back |
+| `POST /api/update` | yes | Firmware; the body is the `.bin` |
+| `POST /api/reboot` | yes | Restarts |
+| `POST /api/factory-reset` | yes | Erases WiFi, name, password, backup |
+| `POST /api/setup` | | Setup network only |
+
+1. `/api/unit` takes any of these, and changes only the ones sent: `name`; `admin` (a new password, 8 or more characters); `romsup` and `romret` together (the water pair, 16 hex digits each); `extras` (the whole list of named probes as `rom:key:offset;…`, empty to clear); `offwsup`, `offwret`, `offasup`, `offaret` (°F, within 20); `led` (0 to 100); and the MQTT group, which `mqtthost` opens: `mqtthost`, `mqttport`, `mqttuser`, `mqttpass` (blank keeps it), `mqttclearpass`, `mqttwrites` (`1` allows airflow changes). A new name shows in the host name after a restart.
+2. `/api/wifi` takes `ssid` and `pass`. The unit restarts and tries the new network. If the join works it saves the network; if not it returns to the saved one and `/api/info` gives the reason as `error`. A unit that moves to another network takes a new address there.
+3. The SCB calls start a job and return at once. Poll `GET /settings` until `job` is `idle`, then read `result`. `/api/set` refuses with `read_first` until one read has saved the originals. Its fields are `cfm.<mode>` and `rpm.<mode>` for `G`, `Y1`, `Y2`, `W1`, `W2`, `E`; `air.percent`, `air.blower`, `air.sqft`, `air.occupants`, `air.runmin`, `air.interval`, `air.bedrooms`, `air.eac` (`on`, `off`), `air.mode` (`auto`, `fixed`); `auto.style` (`energysaver`, `maxcomfort`); and `damper` (`poweropen`, `powerclose`).
+
+Behind the reverse proxy the same calls work under the unit's path, with the proxy's own login in front.
+
 ## Home Assistant
 
 On the Unit page, under Home Assistant (MQTT), give the broker's address, and a user name and password if it needs them. Each unit then appears in Home Assistant as a device, with its four temperatures, airflow, blower speed, WiFi signal and six thermostat calls.
