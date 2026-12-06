@@ -242,8 +242,10 @@ function confirmBox(text,lines,yes,where){
 }
 
 // ---------- unit ----------
+let scanNote="";   // the result of the last Find probes, shown once above the button
 function renderUnit(){
   clearTimer();
+  const note=scanNote;scanNote="";
   const out=$("div");
   main.replaceChildren(out);
   const about=$("section",{},$("h2",{textContent:"About"}),
@@ -276,9 +278,18 @@ function renderUnit(){
     $("p",{style:"font-weight:600;margin:14px 0 4px",textContent:"Extra probes"}),
     $("p",{class:"note",textContent:"Up to "+info.extras_max+" more probes on the 1-wire connector, beside the water pair. Give one a short name (a-z, 0-9 and _, such as ceil) and it reads on the Status tab and on the unit's data line as t_ and the name. Clear the name to stop using it."}),
     xRows,
-    $("div",{class:"bar"},$("button",{class:"q",textContent:"Find probes",on:{click:()=>act(out,async()=>{
-      await post("api/rescan");await new Promise(r=>setTimeout(r,2500));await refresh();renderUnit();
-    })}}),$("button",{textContent:"Save sensors",on:{click:()=>act(out,async()=>{
+    note?msg(note,"ok"):"",
+    $("div",{class:"bar"},$("button",{class:"q",textContent:"Find probes",on:{click:async e=>{
+      const b=e.currentTarget;b.disabled=true;b.textContent="Searching…";
+      await act(out,async()=>{
+        const had=new Set(info.probes.filter(p=>!p.gone).map(p=>p.rom));
+        await post("api/rescan");await new Promise(r=>setTimeout(r,2500));await refresh();
+        const on=info.probes.filter(p=>!p.gone),fresh=on.filter(p=>!had.has(p.rom)).length;
+        scanNote=on.length+(on.length===1?" probe":" probes")+" on the 1-wire connector, "+(fresh?fresh+" new.":"none new.");
+        renderUnit();
+      });
+      b.disabled=false;b.textContent="Find probes";
+    }}}),$("button",{textContent:"Save sensors",on:{click:()=>act(out,async()=>{
       const f={};for(const k in offs)f[k]=offs[k].value;
       if(opts.length>=2){f.romsup=sup.value;f.romret=ret.value}
       f.extras=xs.filter(x=>x.name.value.trim()&&x.p.rom!==sup.value&&x.p.rom!==ret.value).map(x=>x.p.rom+":"+x.name.value.trim().toLowerCase()+":"+(x.off.value||0)).join(";");

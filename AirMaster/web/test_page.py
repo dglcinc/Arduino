@@ -137,6 +137,7 @@ try:
         sens.get_by_role("button", name="Find probes").click()
         row = p.locator("label", has_text="Probe 000003")
         row.wait_for(); ok("78.4" in row.inner_text(), "Find probes shows the new probe and its reading")
+        ok("3 probes on the 1-wire connector, 1 new." in sens.locator(".msg.ok").inner_text(), "Find probes states its result")
         sens = p.locator("section", has_text="Water supply probe")
         row.locator("input").fill("Ceil 1"); sens.get_by_role("button", name="Save sensors").click()
         p.get_by_text("A probe name is").wait_for(); ok(True, "a name with a space refused")

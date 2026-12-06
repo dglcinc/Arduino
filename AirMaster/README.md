@@ -71,7 +71,7 @@ The 1-wire connector takes up to eight DS18B20s in parallel on V, D and G. Two a
 
 A named probe reads on the Status tab under Other temperatures, on the unit's data line as `t_<name>` (`"t_ceil":78.40`), and in Home Assistant as a temperature sensor. It is left off the line when it does not read, like the other four. Clearing the name stops the reading and removes the Home Assistant entity.
 
-Find probes searches the bus for a probe plugged in since power-up. The unit also searches every 30 s while a water probe or a named probe is missing, and the others keep their readings through the search.
+Find probes searches the bus for a probe plugged in since power-up. The page then states how many probes are on the connector and how many are new. The unit also searches every 30 s while a water probe or a named probe is missing, and the others keep their readings through the search.
 
 Choose and save the water pair before naming an extra probe. A unit with no pair saved takes the first two probes in ROM order as supply and return, which holds only while there are two. With three or more and no pair saved, the water temperatures read nothing and the Unit tab says so.
 
