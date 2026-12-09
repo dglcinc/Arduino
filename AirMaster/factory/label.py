@@ -9,8 +9,9 @@ the base with the top panel up, y up. Needs segno for the QR code and Chrome for
 
 `rev="d"` draws the Rev D label instead, for the face of the printed case (pivac hardware/ahpd-case.py, whose case
 drawing shows the same layout): a plain 56.8 x 54.4 mm rectangle with each port named at its notch, the LED names down
-the left edge beside the holes, and the setup details beside a larger code. Its coordinates are the board's, in
-millimetres from the board's top left corner as seen from the front, y down."""
+the left edge beside the holes, and the setup details beside a larger code, all inside a heavy black frame with
+rounded corners that leaves a thin white border at the cut line. Its coordinates are the board's, in millimetres from
+the board's top left corner as seen from the front, y down."""
 import os, subprocess, tempfile
 import segno
 
@@ -117,6 +118,7 @@ def art(serial, unit_id, password):
 DX0, DX1, DY0, DY1 = 7.9, 64.7, 0.8, 55.2
 D_LEDS = (("PWR", 21.0), ("FAN", 25.0), ("Y1", 29.0), ("Y2", 33.0), ("W1", 37.0), ("W2", 41.0))   # each LED's y on the board
 D_NAME, D_CAP = 15.6, 0.716        # the name's baseline, and Helvetica's capital height as a share of the font size
+D_EDGE, D_LINE, D_PAD, D_R = 0.7, 0.9, 0.5, 3.0   # the frame: white border outside it, line width, clear space inside, outer corner radius
 D_GX, D_GP = 20.5, 6.3             # the setup block's left edge, and the pitch of its three key and value groups
 
 def size(rev="c"):
@@ -169,8 +171,14 @@ def art_d(serial, unit_id, password):
 def svg(serial, unit_id, password, cut=True, rev="c"):
     w, h = size(rev)
     if rev == "d":
-        c = f'<rect width="{w}" height="{h}" fill="none" stroke="{GREY}" stroke-width="0.1"/>' if cut else ""
-        body = art_d(serial, unit_id, password)
+        # a heavy black line with rounded corners frames the label, D_EDGE in from the cut line, so a label cut on
+        # the grey line keeps a thin white border outside the black. The art is drawn for the whole rectangle and
+        # shrunk about its centre to stand D_PAD clear of the line, so each pointer falls a little inside its plug.
+        c = f'<rect width="{w:.2f}" height="{h:.2f}" rx="{D_R + D_EDGE:.2f}" fill="none" stroke="{GREY}" stroke-width="0.1"/>' if cut else ""
+        k = 1 - 2 * (D_EDGE + D_LINE + D_PAD) / w
+        body = (f'<g transform="translate({w / 2:.3f} {h / 2:.3f}) scale({k:.4f}) translate({-w / 2:.3f} {-h / 2:.3f})">{art_d(serial, unit_id, password)}</g>'
+                f'<rect x="{D_EDGE + D_LINE / 2:.2f}" y="{D_EDGE + D_LINE / 2:.2f}" width="{w - 2 * D_EDGE - D_LINE:.2f}" height="{h - 2 * D_EDGE - D_LINE:.2f}" '
+                f'rx="{D_R - D_LINE / 2:.2f}" fill="none" stroke="#000000" stroke-width="{D_LINE}"/>')
     else:
         c = f'<path d="{outline()}" fill="none" stroke="{GREY}" stroke-width="0.1"/>' if cut else ""
         body = art(serial, unit_id, password)
