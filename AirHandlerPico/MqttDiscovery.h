@@ -3,6 +3,7 @@
 // MqttDiscovery.h: the Home Assistant MQTT discovery messages for one unit, with no Arduino calls. Each entity is one retained
 // message under homeassistant/, read from the unit's one JSON state message. A reading the unit left out renders as None,
 // which Home Assistant shows as unknown. The number entities exist only while the owner allows changes from Home Assistant.
+// The entities match the ones the HTTP integration (ha-airmaster) makes from /data: same key, name, class and category.
 
 #pragma once
 
@@ -13,24 +14,33 @@
 namespace mqttha {
 
 struct Entity {
-  const char *component, *key, *name, *deviceClass, *unit, *category;
+  const char *component, *key, *name, *deviceClass, *unit, *category, *tpl;
 };
 
-// component, key in the JSON line, name, device class, unit, entity category. The key is also the id.
+// The unit type as the unit's own page words it, Unico 2430. The line carries model only while the SCB reports one.
+#define MQTTHA_TPL_MODEL "{% if value_json.model %}Unico {{ value_json.model }}{% else %}None{% endif %}"
+// The SCB is connected while the line carries its keys: the unit drops them all, scb_age among them, 10 s after the last frame,
+// and the page reads the same key for its "No data from the Unico control board" warning.
+#define MQTTHA_TPL_SCB "{{ 1 if value_json.scb_age is defined else 0 }}"
+
+// component, id, name, device class, unit, entity category, value template. With no template the id is the key in the JSON
+// line and the entity reads that key.
 const Entity ENTITIES[] = {
-  {"sensor", "wsup", "Coil water supply", "temperature", "°F", ""},
-  {"sensor", "wret", "Coil water return", "temperature", "°F", ""},
-  {"sensor", "asup", "Supply air", "temperature", "°F", ""},
-  {"sensor", "aret", "Return air", "temperature", "°F", ""},
-  {"sensor", "cfm", "Airflow", "volume_flow_rate", "ft³/min", ""},
-  {"sensor", "rpm", "Blower speed", "", "rpm", ""},
-  {"sensor", "rssi", "WiFi signal", "signal_strength", "dBm", "diagnostic"},
-  {"binary_sensor", "g", "Call G, fan", "running", "", ""},
-  {"binary_sensor", "y1", "Call Y1, cool low", "running", "", ""},
-  {"binary_sensor", "y2", "Call Y2, cool high", "running", "", ""},
-  {"binary_sensor", "w1", "Call W1, heat low", "running", "", ""},
-  {"binary_sensor", "w2", "Call W2, heat high", "running", "", ""},
-  {"binary_sensor", "e", "Call E, emergency heat", "running", "", ""},
+  {"sensor", "wsup", "Coil water supply", "temperature", "°F", "", ""},
+  {"sensor", "wret", "Coil water return", "temperature", "°F", "", ""},
+  {"sensor", "asup", "Supply air", "temperature", "°F", "", ""},
+  {"sensor", "aret", "Return air", "temperature", "°F", "", ""},
+  {"sensor", "cfm", "Airflow", "volume_flow_rate", "ft³/min", "", ""},
+  {"sensor", "rpm", "Blower speed", "", "rpm", "", ""},
+  {"sensor", "model", "Unit type", "", "", "diagnostic", MQTTHA_TPL_MODEL},
+  {"sensor", "rssi", "WiFi signal", "signal_strength", "dBm", "diagnostic", ""},
+  {"binary_sensor", "g", "Call G, fan", "running", "", "", ""},
+  {"binary_sensor", "y1", "Call Y1, cool low", "running", "", "", ""},
+  {"binary_sensor", "y2", "Call Y2, cool high", "running", "", "", ""},
+  {"binary_sensor", "w1", "Call W1, heat low", "running", "", "", ""},
+  {"binary_sensor", "w2", "Call W2, heat high", "running", "", "", ""},
+  {"binary_sensor", "e", "Call E, emergency heat", "running", "", "", ""},
+  {"binary_sensor", "scb", "Control board", "connectivity", "", "diagnostic", MQTTHA_TPL_SCB},
 };
 const size_t N_ENTITIES = sizeof(ENTITIES) / sizeof(ENTITIES[0]);
 
@@ -60,15 +70,18 @@ inline void configTopic(const char *component, const Unit &u, const char *key, c
   snprintf(out, len, "homeassistant/%s/airmaster_%s/%s/config", component, u.id, key);
 }
 
-inline size_t common(const Unit &u, const char *key, const char *name, char *b, size_t len) {
+inline size_t common(const Unit &u, const char *key, const char *name, char *b, size_t len, const char *tpl = "") {
   char dn[80], nm[80];
   unit::jsonStr(dn, 0, sizeof(dn), u.name[0] ? u.name : u.id);
   unit::jsonStr(nm, 0, sizeof(nm), name);
-  return snprintf(b, len,
+  size_t n = snprintf(b, len,
     "{\"name\":\"%s\",\"unique_id\":\"airmaster_%s_%s\",\"state_topic\":\"airmaster/%s/state\",\"availability_topic\":\"airmaster/%s/status\","
     "\"device\":{\"identifiers\":[\"airmaster_%s\"],\"name\":\"%s\",\"manufacturer\":\"DL\",\"model\":\"AirMaster\",\"serial_number\":\"%s\",\"sw_version\":\"%s\","
-    "\"configuration_url\":\"http://%s.local/\"},\"value_template\":\"{{ value_json.%s | default('None') }}\"",
-    nm, u.id, key, u.id, u.id, u.id, dn, u.serial, u.fw, u.host, key);
+    "\"configuration_url\":\"http://%s.local/\"},\"value_template\":\"",
+    nm, u.id, key, u.id, u.id, u.id, dn, u.serial, u.fw, u.host);
+  if (n >= len) return n;
+  if (tpl[0]) return n + snprintf(b + n, len - n, "%s\"", tpl);
+  return n + snprintf(b + n, len - n, "{{ value_json.%s | default('None') }}\"", key);
 }
 
 // The JSON key of an extra probe, which is also its entity id: t_ceil.
@@ -90,7 +103,7 @@ inline bool discovery(size_t i, const Unit &u, bool writes, unsigned cfmMin, uns
   if (i < N_ENTITIES) {
     const Entity &e = ENTITIES[i];
     configTopic(e.component, u, e.key, topic, tlen);
-    size_t n = common(u, e.key, e.name, b, len);
+    size_t n = common(u, e.key, e.name, b, len, e.tpl);
     if (e.deviceClass[0]) n += snprintf(b + n, len - n, ",\"device_class\":\"%s\"", e.deviceClass);
     if (e.unit[0]) n += snprintf(b + n, len - n, ",\"unit_of_measurement\":\"%s\",\"state_class\":\"measurement\"", e.unit);
     if (e.category[0]) n += snprintf(b + n, len - n, ",\"entity_category\":\"%s\"", e.category);

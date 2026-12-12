@@ -118,7 +118,7 @@ Behind the reverse proxy the same calls work under the unit's path, with the pro
 
 ## Home Assistant
 
-On the Unit page, under Home Assistant (MQTT), give the broker's address, and a user name and password if it needs them. Each unit then appears in Home Assistant as a device, with its four temperatures, airflow, blower speed, WiFi signal and six thermostat calls.
+On the Unit page, under Home Assistant (MQTT), give the broker's address, and a user name and password if it needs them. Each unit then appears in Home Assistant as a device, with its four temperatures, airflow, blower speed, WiFi signal and six thermostat calls. Two diagnostic entities describe the air handler: Unit type reads as on the unit's page, such as "Unico 2430", and Control board reads Connected while the Unico control board is sending. Once the board has sent nothing for 10 seconds, Control board reads Disconnected and Unit type, airflow, blower speed and the calls read unknown.
 
 Changing stored airflow from Home Assistant has its own switch, off by default. With it on, six number entities appear. They obey the same limits as the page and refuse retained commands. They allow one change per 10 minutes and 24 per power-up, since each one writes to the SCB's memory. The reason for each refusal is published on `airmaster/<id>/write_result`.
 
@@ -157,6 +157,8 @@ Version 1. A program that reads a unit, such as the Home Assistant integration, 
 | `uptime_ms`, `reboots` | Milliseconds since this boot; restarts since power-on |
 | `last_boot` | Text: why this boot happened |
 
+`model` is the Unico's size as a number, 2430 on a Unico 2430, and is absent until the SCB reports one. `scb_age` is present while the SCB is reporting and absent otherwise, so its presence is the test for a connected control board. The MQTT state message is this same body, and the Unit type and Control board entities read these two keys.
+
 **`GET /api/info`.** The keys a reader may depend on; the page uses others, which can change.
 
 | Key | Holds |
@@ -174,7 +176,7 @@ Version 1. A program that reads a unit, such as the Home Assistant integration, 
 | Covers | Command |
 |---|---|
 | Identity, config, passwords, HTTP | `cd AirHandlerPico/test && python3 check_unit.py` |
-| MQTT against a real broker, in a Python 3.11 venv with `amqtt paho-mqtt` | `cd AirHandlerPico/test && python -u check_mqtt.py` |
+| MQTT against a real broker, in a Python 3.11 venv with `amqtt paho-mqtt jinja2` | `cd AirHandlerPico/test && python -u check_mqtt.py` |
 | Factory flow, simulated board | `python3 AirMaster/factory/test_factory.py build/AirMaster.ino.uf2` |
 | The page in headless Chrome, against `web/sim.py` | `python3 AirMaster/web/test_page.py` (needs `playwright`) |
 
