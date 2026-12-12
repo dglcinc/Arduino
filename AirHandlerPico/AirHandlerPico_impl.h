@@ -61,6 +61,10 @@
 // model is the unit type from the SCB's frame. reboots counts restarts since power-on, the firmware's own and the
 // watchdog's; last_boot says why this boot happened: power on, requested, WiFi lost, setup network idle,
 // SCB went silent, no SCB frame after boot, watchdog, or reset.
+//
+// Each unit announces _airmaster._tcp by mDNS with the TXT keys serial, name, host, fw and api. The other units and the
+// Home Assistant integration find it by that record. api is API_VERSION, also in /api/info: it rises only when a key that
+// AirMaster/README.md lists under The JSON bodies is removed or changes meaning.
 
 #pragma once
 
@@ -90,7 +94,8 @@
 #include "MqttDiscovery.h"
 #include "web_page.h"
 
-#define FW_VERSION "1.3.2"
+#define FW_VERSION "1.3.3"
+#define API_VERSION 1                     // of the JSON bodies a reader depends on, AirMaster/README.md, The JSON bodies
 #define LOG_PORT 5515
 #ifndef ROM_WSUP
 #define ROM_WSUP { 0, 0, 0, 0, 0, 0, 0, 0 }
@@ -750,6 +755,8 @@ void announceUnit() {
     MDNS.addServiceTxt(amService, "serial", identity.serial);
     MDNS.addServiceTxt(amService, "name", name);
     MDNS.addServiceTxt(amService, "host", hostLabel);
+    MDNS.addServiceTxt(amService, "fw", FW_VERSION);            // so a reader can refuse a unit too old for it, unasked
+    MDNS.addServiceTxt(amService, "api", (uint8_t)API_VERSION);
   }
   // another unit already answers on the name this one probed for
   MDNS.setHostProbeResultCallback([](const char *, bool ok) { if (!ok && leading) leadRefused = true; });
@@ -1265,6 +1272,7 @@ void infoJson(char *b, size_t len, const HttpRequest &r, uint32_t now) {
   size_t n = ap(b, 0, len, "{");
   n = apStr(b, n, len, "mode", MODE_NAMES[mode]);
   n = apStr(b, n, len, "fw", FW_VERSION);
+  n = ap(b, n, len, "\"api\":%d,", API_VERSION);
   n = apStr(b, n, len, "serial", identity.serial);
   n = apStr(b, n, len, "name", cfg.name);
   n = apStr(b, n, len, "host", hostLabel);

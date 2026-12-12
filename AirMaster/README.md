@@ -118,18 +118,65 @@ Behind the reverse proxy the same calls work under the unit's path, with the pro
 
 ## Home Assistant
 
-On the Unit page, under Home Assistant (MQTT), give the broker's address, and a user name and password if it needs them. Each unit then appears in Home Assistant as a device, with its four temperatures, airflow, blower speed, WiFi signal and six thermostat calls.
+On the Unit page, under Home Assistant (MQTT), give the broker's address, and a user name and password if it needs them. Each unit then appears in Home Assistant as a device, with its four temperatures, airflow, blower speed, WiFi signal and six thermostat calls. Two diagnostic entities describe the air handler: Unit type reads as on the unit's page, such as "Unico 2430", and Control board reads Connected while the Unico control board is sending. Once the board has sent nothing for 10 seconds, Control board reads Disconnected and Unit type, airflow, blower speed and the calls read unknown.
 
 Changing stored airflow from Home Assistant has its own switch, off by default. With it on, six number entities appear. They obey the same limits as the page and refuse retained commands. They allow one change per 10 minutes and 24 per power-up, since each one writes to the SCB's memory. The reason for each refusal is published on `airmaster/<id>/write_result`.
 
-The connection has no TLS. Topics are `airmaster/<id>/state`, `/status`, `/write_result` and `/set/cfm/<G|Y1|Y2|W1|W2|E>`, with discovery under `homeassistant/`.
+Home Assistant can also read a unit over HTTP with no broker: an integration finds each unit by its mDNS record and polls `/api/info` and `/data` (The JSON bodies, below). Use one path per unit, since both together create every entity twice.
+
+The MQTT connection has no TLS. Topics are `airmaster/<id>/state`, `/status`, `/write_result` and `/set/cfm/<G|Y1|Y2|W1|W2|E>`, with discovery under `homeassistant/`.
+
+## The JSON bodies
+
+Version 1. A program that reads a unit, such as the Home Assistant integration, depends on the keys below. `api` in `/api/info` and in the mDNS record carries this version. It rises only when a listed key is removed or changes its meaning; a new key leaves it alone, so a reader ignores keys it does not know. Firmware before 1.3.3 sends no `api` and no `fw` in the mDNS record, and its bodies match version 1 from 1.3.0.
+
+**The mDNS record.** Each unit announces `_airmaster._tcp` on port 80 with these TXT keys. The instance name is the unit's host name, or `airmaster` on the unit that holds `airmaster.local`, so identify a unit by `serial`.
+
+| Key | Holds |
+|---|---|
+| `serial` | The serial, `AM-0006` |
+| `name` | The owner's name for the unit |
+| `host` | The unit's own host label |
+| `fw` | The firmware version, `1.3.3` |
+| `api` | The version of these bodies |
+
+**`GET /data`**, also `GET /` to anything that does not ask for HTML. Numbers unless noted. A key is absent when its reading failed, and every SCB key is absent once no status frame has arrived for 10 s.
+
+| Key | Holds |
+|---|---|
+| `wsup`, `wret` | Coil water supply and return, °F, offsets applied |
+| `asup`, `aret` | Supply and return air, °F, offsets applied |
+| `t_<key>` | One per extra probe the owner named, °F |
+| `g`, `y1`, `y2`, `w1`, `w2`, `e` | SCB: each call, 1 or 0 |
+| `cfm`, `rpm` | SCB: airflow in ft³/min and blower speed |
+| `cfm_g`, `cfm_y1`, `cfm_y2`, `cfm_w1`, `cfm_w2`, `cfm_e` | SCB: stored airflow per call, ft³/min |
+| `flags`, `model`, `scb_age` | SCB: status flags, unit type, seconds since the last frame |
+| `y2_s` | Seconds on Y2 since power-up |
+| `cal` | 1 when any offset is set on the unit |
+| `rssi` | WiFi signal, dBm |
+| `uptime_ms`, `reboots` | Milliseconds since this boot; restarts since power-on |
+| `last_boot` | Text: why this boot happened |
+
+`model` is the Unico's size as a number, 2430 on a Unico 2430, and is absent until the SCB reports one. `scb_age` is present while the SCB is reporting and absent otherwise, so its presence is the test for a connected control board. The MQTT state message is this same body, and the Unit type and Control board entities read these two keys.
+
+**`GET /api/info`.** The keys a reader may depend on; the page uses others, which can change.
+
+| Key | Holds |
+|---|---|
+| `api` | The version of these bodies |
+| `fw` | The firmware version, text |
+| `serial`, `name`, `host` | As in the mDNS record; `serial` is empty on a board with no factory identity |
+| `mode` | `normal` on the home WiFi |
+| `ip` | The unit's address, text |
+| `model` | The SCB's unit type, 0 with no frame |
+| `probes` | A list; an entry with `key` is an extra probe named `t_<key>` on the data line, and `gone` marks one no longer on the bus |
 
 ## Tests
 
 | Covers | Command |
 |---|---|
 | Identity, config, passwords, HTTP | `cd AirHandlerPico/test && python3 check_unit.py` |
-| MQTT against a real broker, in a Python 3.11 venv with `amqtt paho-mqtt` | `cd AirHandlerPico/test && python -u check_mqtt.py` |
+| MQTT against a real broker, in a Python 3.11 venv with `amqtt paho-mqtt jinja2` | `cd AirHandlerPico/test && python -u check_mqtt.py` |
 | Factory flow, simulated board | `python3 AirMaster/factory/test_factory.py build/AirMaster.ino.uf2` |
 | The page in headless Chrome, against `web/sim.py` | `python3 AirMaster/web/test_page.py` (needs `playwright`) |
 

@@ -63,8 +63,22 @@ int main(int c, char **v) {
     if (strlen(body) >= sizeof(body) - 1) { puts("TRUNCATED"); return 3; }
     m.publish(topic, body, true, ms());
   }
+  // the longest messages the firmware's buffers must hold: every field at its limit, and a name of control characters,
+  // which jsonStr writes as six characters each until its 80-character buffer is full
+  static char worst[33];
+  memset(worst, 1, 32);
+  mqttha::Unit big = {"4f2a4f2a", worst, "AM-000000000001", "10.10.10", "abcdefghijklmnopqrstuvwxyz-abcdefghijklmnopqrst"};
+  unit::ExtraProbe full[unit::MAX_EXTRAS];
+  strcpy(full[0].key, "abcdefgh");
+  static char bt[200], bb[2000];
+  size_t longT = 0, longB = 0;
+  for (size_t i = 0; mqttha::discovery(i, big, true, 200, 1250, bt, sizeof(bt), bb, sizeof(bb), full); i++) {
+    if (strlen(bt) > longT) longT = strlen(bt);
+    if (strlen(bb) > longB) longB = strlen(bb);
+  }
+  printf("longest topic %zu of %zu payload %zu of %zu\n", longT, sizeof(topic) - 1, longB, sizeof(body) - 1);
   // a long state message, as long as the firmware's line gets
-  m.publish("airmaster/4f2a/state", "{\"wsup\":49.81,\"wret\":55.37,\"aret\":76.12,\"asup\":58.40,\"t_ceil\":78.90,\"g\":1,\"y1\":1,\"y2\":0,\"cfm\":300,\"rpm\":1045,\"cfm_y1\":300,\"cal\":1,\"rssi\":-61}", false, ms());
+  m.publish("airmaster/4f2a/state", "{\"wsup\":49.81,\"wret\":55.37,\"aret\":76.12,\"asup\":58.40,\"t_ceil\":78.90,\"g\":1,\"y1\":1,\"y2\":0,\"cfm\":300,\"rpm\":1045,\"cfm_y1\":300,\"flags\":32,\"model\":2430,\"scb_age\":0.40,\"cal\":1,\"rssi\":-61}", false, ms());
   puts("published");
   fflush(stdout);
   t0 = ms();
