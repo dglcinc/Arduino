@@ -137,7 +137,7 @@ Version 1. A program that reads a unit, such as the Home Assistant integration, 
 | `serial` | The serial, `AM-0006` |
 | `name` | The owner's name for the unit |
 | `host` | The unit's own host label |
-| `fw` | The firmware version, `1.3.3` |
+| `fw` | The firmware version, `1.3.4` |
 | `api` | The version of these bodies |
 
 **`GET /data`**, also `GET /` to anything that does not ask for HTML. Numbers unless noted. A key is absent when its reading failed, and every SCB key is absent once no status frame has arrived for 10 s.

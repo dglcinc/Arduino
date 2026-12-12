@@ -94,7 +94,7 @@
 #include "MqttDiscovery.h"
 #include "web_page.h"
 
-#define FW_VERSION "1.3.3"
+#define FW_VERSION "1.3.4"
 #define API_VERSION 1                     // of the JSON bodies a reader depends on, AirMaster/README.md, The JSON bodies
 #define LOG_PORT 5515
 #ifndef ROM_WSUP

@@ -89,7 +89,7 @@ try:
         px.locator("#units a.ut:not(.on)").first.click(); px.wait_for_url("**/px/kids-room/")
         px.wait_for_function("document.querySelectorAll('#units .ut').length == 3"); ok(True, "a tile there opens the sibling path")
         body = p.locator("main").inner_text()
-        ok("49.8 °F" in body and "5.6 °F" in body and "not calibrated" in body, "temperatures, coil difference and the calibration warning")
+        ok("49.8 °F" in body and "5.6 °F" in body and "17.7 °F" in body and "−" not in body and "not calibrated" in body, "temperatures, the coil and air ΔT positive on a cooling call, and the calibration warning")
         ok("2430" in body and "Unit type" in body, "the status shows the unit type")
         ok("since a restart (WiFi lost)" in body and "Restarts since power on: 1" in body, "the status says why it last restarted")
         p.screenshot(path=SHOTS + "/status.png", full_page=True)
