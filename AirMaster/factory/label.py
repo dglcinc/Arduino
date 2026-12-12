@@ -10,7 +10,7 @@ the base with the top panel up, y up. Needs segno for the QR code and Chrome for
 `rev="d"` draws the Rev D label instead, for the face of the printed case (pivac hardware/ahpd-case.py, whose case
 drawing shows the same layout): a plain 56.8 x 54.4 mm rectangle with each port named at its notch, the LED names down
 the left edge beside the holes, and the setup details beside a larger code, all inside a heavy black frame with
-rounded corners that leaves a thin white border at the cut line. Its coordinates are the board's, in millimetres from
+rounded corners and no cut line: cut just outside the frame, leaving a thin white border. Its coordinates are the board's, in millimetres from
 the board's top left corner as seen from the front, y down."""
 import os, subprocess, tempfile
 import segno
@@ -171,10 +171,10 @@ def art_d(serial, unit_id, password):
 def svg(serial, unit_id, password, cut=True, rev="c"):
     w, h = size(rev)
     if rev == "d":
-        # a heavy black line with rounded corners frames the label, D_EDGE in from the cut line, so a label cut on
-        # the grey line keeps a thin white border outside the black. The art is drawn for the whole rectangle and
+        # a heavy black line with rounded corners frames the label, D_EDGE in from the label's edge. No cut line is
+        # drawn: the label is cut just outside the black, which leaves a thin white border. The art is drawn for the whole rectangle and
         # shrunk about its centre to stand D_PAD clear of the line, so each pointer falls a little inside its plug.
-        c = f'<rect width="{w:.2f}" height="{h:.2f}" rx="{D_R + D_EDGE:.2f}" fill="none" stroke="{GREY}" stroke-width="0.1"/>' if cut else ""
+        c = ""
         k = 1 - 2 * (D_EDGE + D_LINE + D_PAD) / w
         body = (f'<g transform="translate({w / 2:.3f} {h / 2:.3f}) scale({k:.4f}) translate({-w / 2:.3f} {-h / 2:.3f})">{art_d(serial, unit_id, password)}</g>'
                 f'<rect x="{D_EDGE + D_LINE / 2:.2f}" y="{D_EDGE + D_LINE / 2:.2f}" width="{w - 2 * D_EDGE - D_LINE:.2f}" height="{h - 2 * D_EDGE - D_LINE:.2f}" '
@@ -205,7 +205,7 @@ def _page(w, h, body):
 def sheet_pdf(units, path, rev="c"):
     """Letter pages of 12 labels, in serial order, with a scale check. units: dicts with serial, unit_id, password."""
     w, h = size(rev)
-    cut = "Cut on the grey line." if rev == "d" else "Cut on the grey line, including the left notch and the right slot, which clear the cover screws and the LED holes."
+    cut = "Cut just outside the black frame, leaving a thin white border." if rev == "d" else "Cut on the grey line, including the left notch and the right slot, which clear the cover screws and the LED holes."
     gap_x, gap_y, top = 6.0, 2.5, 6.0
     left = (215.9 - 3 * w - 2 * gap_x) / 2          # centred across Letter
     bar_top = top + 4 * h + 3 * gap_y + 3.0          # 3 mm under the last row
