@@ -134,7 +134,7 @@ def art_d(serial, unit_id, password):
         return '<polygon points="%s" fill="%s"/>' % (" ".join(f"{px - DX0:.2f},{py - DY0:.2f}" for px, py in ((x, y), (x + a[0], y + a[1]), (x + b[0], y + b[1]))), INK)
     a = [f'<rect width="{DX1 - DX0}" height="{DY1 - DY0}" fill="#ffffff"/>']
     # power end: the Unico's USB, the Pico's port, 24 VAC with its true pin positions
-    for xc, name, sub in ((14.7, "UNICO", "USB"), (35.5, "PROG", "24 VAC off"), (54.5, "24 VAC", "")):
+    for xc, name, sub in ((14.7, "UNICO", "USB"), (35.5, "PROG", ""), (54.5, "24 VAC", "")):
         a += [tri(xc, DY0 + 0.25, "up"), t(xc, DY0 + 4.6, name, 2.5, "bold")]
         if sub:
             a.append(t(xc, DY0 + 7.3, sub, 2.1))
