@@ -116,7 +116,8 @@ function bars(r){return r>=-55?"excellent":r>=-67?"good":r>=-75?"fair":"weak"}
 
 // ---------- status ----------
 function fmtF(v){return v===undefined?"–":v.toFixed(1)+" °F"}
-function diff(a,b){return a===undefined||b===undefined?"–":(a-b).toFixed(1)+" °F"}
+// ΔT counted in the direction of the call (m 1 heating, -1 cooling), so a working coil reads positive; with no call, its size.
+function diff(sup,ret,m){if(sup===undefined||ret===undefined)return"–";const v=m?m*(sup-ret):Math.abs(sup-ret);return v.toFixed(1).replace("-","−")+" °F"}
 async function renderStatus(){
   clearTimer();
   const s={};
@@ -130,16 +131,17 @@ async function renderStatus(){
   main.replaceChildren(warn,
     $("section",{},$("h2",{textContent:"Thermostat calls"}),chips),
     $("section",{},$("h2",{textContent:"Blower"}),$("div",{class:"grid"},tile("cfm","Airflow, CFM"),tile("rpm","Motor, RPM"),tile("model","Unit type"))),
-    $("section",{},$("h2",{textContent:"Coil water"}),$("div",{class:"grid"},tile("wsup","Supply"),tile("wret","Return"),tile("wd","Return minus supply"))),
-    $("section",{},$("h2",{textContent:"Air"}),$("div",{class:"grid"},tile("asup","Supply"),tile("aret","Return"),tile("ad","Return minus supply"))),
+    $("section",{},$("h2",{textContent:"Coil water"}),$("div",{class:"grid"},tile("wsup","Supply"),tile("wret","Return"),tile("wd","ΔT"))),
+    $("section",{},$("h2",{textContent:"Air"}),$("div",{class:"grid"},tile("asup","Supply"),tile("aret","Return"),tile("ad","ΔT"))),
     xSec,foot);
   const tick=async()=>{
     try{
       const d=await get("data");
       for(const k in chipEls)chipEls[k].classList.toggle("on",d[k]===1);
       s.cfm.textContent=d.cfm===undefined?"–":d.cfm;s.rpm.textContent=d.rpm===undefined?"–":d.rpm;s.model.textContent=d.model||"–";
-      s.wsup.textContent=fmtF(d.wsup);s.wret.textContent=fmtF(d.wret);s.wd.textContent=diff(d.wret,d.wsup);
-      s.asup.textContent=fmtF(d.asup);s.aret.textContent=fmtF(d.aret);s.ad.textContent=diff(d.aret,d.asup);
+      const m=d.w1===1||d.w2===1||d.e===1?1:d.y1===1||d.y2===1?-1:0;
+      s.wsup.textContent=fmtF(d.wsup);s.wret.textContent=fmtF(d.wret);s.wd.textContent=diff(d.wsup,d.wret,m);
+      s.asup.textContent=fmtF(d.asup);s.aret.textContent=fmtF(d.aret);s.ad.textContent=diff(d.asup,d.aret,m);
       const xk=Object.keys(d).filter(k=>k.startsWith("t_"));
       if(xk.join()!==xKeys&&xk.length){xKeys=xk.join();xGrid.replaceChildren(...xk.map(k=>tile(k,k.slice(2))));xSec.hidden=false}
       for(const k of xk)if(s[k])s[k].textContent=fmtF(d[k]);
